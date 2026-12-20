@@ -31,7 +31,16 @@ Select a GPU with native BF16 support and enough memory for each stage. If a
 scheduler already selects your device, omit `CUDA_VISIBLE_DEVICES=0`. Use
 `linearspec-4b` or `linearspec-9b` with the corresponding target. The script
 chooses the five required [layer inputs](training.md#choose-a-recipe-and-capture-the-right-layers).
-The two 32-layer targets have the same capture IDs; match the size yourself.
+Both 32-layer targets use the same capture IDs. Before capture, the example
+checks `hidden_size` against `--arm`: 2,560 for 4B and 4,096 for 9B.
+
+For text, the example reads the local tokenizer even when the target is a
+vision-language model. Use a complete tokenizer export with `tokenizer.json`;
+`tokenizer_config.json` alone has no vocabulary. Image and video processor
+files are not needed. The resolved mask ID is recorded in
+`report.json` as `options.mask_token_id`.
+If you supply `--mask-token-id` and omit `--prompt`, the tokenizer is optional.
+See [mask selection](training.md#mask-selection) for the fallback order.
 
 The example explicitly sets `--ce-rows 64` to limit memory. Omit that flag to
 use the selected backend's default. The script runs at most one epoch, one

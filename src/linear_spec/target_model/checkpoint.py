@@ -18,10 +18,34 @@ from .qwen35_gdn import GDNDims, GDNWeights
 _LAYER_PREFIXES = ("model.language_model.layers.", "model.layers.")
 
 
-def text_config(model_dir: str) -> dict[str, object]:
+def text_config(model_dir: str | os.PathLike[str]) -> dict[str, object]:
+    """Read the decoder config with the verifier's effective embedding policy."""
     with open(os.path.join(model_dir, "config.json")) as f:
         config = json.load(f)
-    return config.get("text_config", config)
+    text = config.get("text_config", config)
+    # Qwen3_5ForConditionalGeneration owns the LM head. Its explicit flag
+    # (including False) overrides the nested decoder's default. Older exports
+    # may specify the flag only on the decoder.
+    if "text_config" in config and "tie_word_embeddings" in config:
+        text["tie_word_embeddings"] = config["tie_word_embeddings"]
+    return text
+
+
+def verifier_keys(model_dir: str, files: dict[str, str]) -> tuple[str, str, str]:
+    """Embedding, final norm and output projection for training and serving."""
+    prefix = (
+        "model.language_model."
+        if "model.language_model.embed_tokens.weight" in files
+        else "model."
+    )
+    emb, norm = prefix + "embed_tokens.weight", prefix + "norm.weight"
+    head = "lm_head.weight"
+    # Prefer an explicitly stored projection, even on a nominally tied model.
+    if head not in files:
+        if text_config(model_dir).get("tie_word_embeddings") is not True:
+            raise ValueError("Untied verifier has no lm_head.weight")
+        head = emb
+    return emb, norm, head
 
 
 def weight_map(model_dir: str) -> dict[str, str]:

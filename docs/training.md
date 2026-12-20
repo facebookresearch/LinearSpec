@@ -51,7 +51,10 @@ is available only if the file contains its original key or the alias itself.
 | `dspark-4b` | `dspark_zlab` | `2 6 10 14 18 22 26 30` |
 | `dspark-9b` | `dspark_zlab_q9` | `2 6 10 14 18 22 26 30` |
 
-Match the suffix to the **target** size. Layer IDs are zero-based **inputs**
+Match the suffix to the **target** size. Both 4B and 9B have 32 layers,
+so size-specific recipes also check `hidden_size` (2,560 or 4,096,
+respectively). The shared `dflash_zlab` key works with either target.
+Layer IDs are zero-based **inputs**
 of decoder layers, before the input norm. Use the same target for capture,
 fitting, training and evaluation. Split documents before capture and use only
 the training split for fitting and training.
@@ -110,6 +113,16 @@ Use `--arm dspark-4b --output "$RUN/dspark"` for DSpark. For any recipe,
 [offline evaluation](inference.md) needs a separate set of held-out captures
 with the corresponding layer IDs.
 
+## Mask selection
+
+Fresh training uses `--mask-token-id` if supplied. Otherwise it loads only the
+local text tokenizer and uses its mask ID. If no mask is defined and the
+embedding table has spare rows, it registers `<|MASK|>` in memory without
+changing the tokenizer files or resizing the embeddings. If the table is full,
+it warns and uses the first available in-range pad, EOS or unknown token ID.
+If none is available, supply an explicit ID. Continuing a draft uses its saved
+mask ID. Actual image capture still needs the [vision processor](multimodal.md).
+
 ## Continue training
 
 To continue with local long-context captures of the **same** layers, pass the
@@ -142,8 +155,10 @@ The LinearSpec attention layer uses these coordinates, while labels and pointer
 lookups use physical token indices. Keep all images in the prompt and supervise
 only the response. Use different documents for training and evaluation.
 
-A supervised anchor at `a` must precede the final 16 tokens. Documents without
-such a position are skipped. Slot `j > 0` uses `loss_mask[a+j]` and the label
+A supervised anchor at `a` must precede the final 16 tokens. Both single-device
+and distributed training exclude documents without such a position **before**
+shuffling or calculating the learning-rate schedule. `skipped_documents` counts
+these files once, not once per epoch. Slot `j > 0` uses `loss_mask[a+j]` and the label
 `target_ids[a+j-1]`. During teacher forcing, the Markov head reads the previous
 token and the pointer may only read a successor already present in the prefix.
 
@@ -154,6 +169,11 @@ are reconstructed from the local target. Reload with
 `LinearSpecDraftModel.from_pretrained(draft_dir, verifier=model_dir)` from
 `linear_spec.speculators_ext.model`. The saved draft is not a standalone
 language model.
+
+When the target omits `lm_head.weight`, training and serving reuse the token
+embedding only if the target declares tied weights. For Qwen3.5 VLMs an
+explicit top-level `tie_word_embeddings` takes precedence over the nested
+`text_config` flag. A separately stored head is loaded when present.
 
 ## Scope and resource controls
 

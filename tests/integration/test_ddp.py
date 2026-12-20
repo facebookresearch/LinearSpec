@@ -1,10 +1,11 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-"""Compare two real Gloo workers to a serial mean of document gradients."""
+"""Check single-worker scheduling and compare Gloo updates to serial gradients."""
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import runpy
@@ -58,6 +59,8 @@ def _cli(*args, fails=False):
 
 
 def _launch(root, output, *options, fails=False):
+    if not torch.distributed.is_gloo_available():
+        pytest.skip("Gloo is required for the two-process CPU test")
     return _cli(
         "-m",
         "torch.distributed.run",
@@ -74,7 +77,7 @@ def _launch(root, output, *options, fails=False):
         "--output",
         root / output,
         "--epochs",
-        "2",
+        "1",
         "--max-anchors",
         "4",
         "--ce-rows",
@@ -91,8 +94,6 @@ def _launch(root, output, *options, fails=False):
 @pytest.fixture(scope="module")
 def tiny(tmp_path_factory):
     pytest.importorskip("speculators")
-    if not torch.distributed.is_gloo_available():
-        pytest.skip("Gloo is required for the two-process CPU test")
     root = tmp_path_factory.mktemp("ddp")
     with torch.random.fork_rng(devices=[]):
         runpy.run_path(str(ROOT / "examples/quickstart.py"))["make_inputs"](root)
@@ -139,6 +140,98 @@ def tiny(tmp_path_factory):
             metadata={"capture_ids": json.dumps(LAYERS)},
         )
     return root
+
+
+def _single(root, captures, output, *options):
+    from linear_spec.speculators_ext.train import main
+
+    with torch.random.fork_rng(devices=[]):
+        main(
+            [
+                "--model",
+                str(root / "verifier"),
+                "--captures",
+                str(captures),
+                "--output",
+                str(output),
+                "--arm",
+                "linearspec-2b",
+                "--lift-init",
+                str(root / "lift.pt"),
+                "--mask-token-id",
+                "511",
+                "--epochs",
+                "2",
+                "--log-every",
+                "1",
+                "--seed",
+                "1",
+                *options,
+            ],
+            default_arms=ROOT / "configs/e3/arms.json",
+        )
+
+
+@pytest.mark.parametrize("max_steps", [None, 3])
+def test_single_worker_schedule_ignores_short_captures(
+    tiny, tmp_path, capsys, max_steps
+):
+    steps = max_steps or 4
+    options = [] if max_steps is None else ["--max-steps", str(max_steps)]
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    for i in (0, 1):
+        (docs / f"{i}.safetensors").hardlink_to(tiny / "docs" / f"{i}.safetensors")
+
+    def run(output, skipped):
+        _single(tiny, docs, output, *options)
+        logs = [
+            json.loads(line)
+            for line in capsys.readouterr().out.splitlines()
+            if line.startswith("{")
+        ]
+        assert logs.pop() == {
+            "steps": steps,
+            "skipped_documents": skipped,
+            "output": str(output),
+        }
+        return logs, load_file(output / "model.safetensors")
+
+    reference, weights = run(tmp_path / "valid", 0)
+    # One and two anchors identify the documents. Seed 1 swaps them each epoch.
+    assert [row["anchors"] for row in reference] == [2, 1, 1, 2][:steps]
+    assert [row["epoch"] for row in reference] == [1, 1, 2, 2][:steps]
+    assert [row["lr"] for row in reference] == pytest.approx(
+        [8.5e-4 * (1 + math.cos(math.pi * i / steps)) / 2 for i in range(steps)]
+    )
+    # No anchor before the last block, even with 24 tokens (8 prompt + 16).
+    for i, length in enumerate((16, 24)):
+        data = load_file(docs / f"{i}.safetensors")
+        save_file(
+            {key: tensor[:length] for key, tensor in data.items()},
+            docs / f"short_{i}.safetensors",
+            metadata={"capture_ids": json.dumps(LAYERS)},
+        )
+    mixed, actual = run(tmp_path / "mixed", 2)
+    assert mixed == reference
+    torch.testing.assert_close(actual, weights, rtol=0, atol=0)
+
+
+def test_single_worker_rejects_all_short_and_malformed(tiny, tmp_path):
+    output = tmp_path / "out"
+    short = tmp_path / "short.safetensors"
+    data = load_file(tiny / "docs/5.safetensors")
+    save_file(data, short, metadata={"capture_ids": json.dumps(LAYERS)})
+    with pytest.raises(ValueError, match="No eligible anchors"):
+        _single(tiny, tmp_path, output)
+    assert not output.exists()
+
+    (tmp_path / "valid.safetensors").hardlink_to(tiny / "docs/0.safetensors")
+    data["target_ids"][0] = -1
+    save_file(data, short, metadata={"capture_ids": json.dumps(LAYERS)})
+    with pytest.raises(ValueError, match="invalid vocabulary indices"):
+        _single(tiny, tmp_path, output)
+    assert not output.exists()
 
 
 def _serial_reference(root, logs):
@@ -212,9 +305,9 @@ def test_two_ranks_match_mean_and_continue(tiny):
         tiny / "lift.pt",
         "--mask-token-id",
         "511",
-        "--max-steps",
-        "2",
     )
+    # No step cap: the five eligible documents, not all seven files, must set
+    # the two-update learning-rate horizon for this epoch.
     assert len(logs) == 3  # Two updates and one summary, not one copy per rank.
     assert logs[-1] == {
         "steps": 2,

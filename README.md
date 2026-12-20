@@ -61,7 +61,7 @@ The example captures a random target's layer inputs, fits the projection, trains
 
 ### Train on your own data
 
-Set `MODEL` to your local target, `INPUT` and `EVAL` to disjoint tokenized JSONL splits, and `RUN` to a new directory. The [single-GPU walkthrough](docs/single_gpu.md) shows the input format. Match `--arm` to your target: `linearspec-2b`, `linearspec-4b` or `linearspec-9b`. This short run records per-stage time and GPU tensor memory in `report.json`.
+Set `MODEL` to your local target, `INPUT` and `EVAL` to disjoint tokenized JSONL splits, and `RUN` to a new directory. The [single-GPU walkthrough](docs/single_gpu.md) shows the input format. Match `--arm` to your target: `linearspec-2b`, `linearspec-4b` or `linearspec-9b`. For text, the example uses the local tokenizer, not an image processor. It checks the target size and mask ID before capture and records per-stage time and GPU tensor memory in `report.json`.
 
 ```bash
 python examples/train_local.py --model "$MODEL" --arm linearspec-2b \

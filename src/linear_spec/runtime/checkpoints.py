@@ -84,15 +84,7 @@ def _config(raw: dict[str, Any], text: Any) -> SimpleNamespace:
 
 def _verifier(model: nn.Module, target: str, text: Any) -> None:
     files = checkpoint.weight_map(target)
-    prefix = (
-        "model.language_model."
-        if "model.language_model.embed_tokens.weight" in files
-        else "model."
-    )
-    emb, norm = prefix + "embed_tokens.weight", prefix + "norm.weight"
-    head = "lm_head.weight"
-    if head not in files and text.tie_word_embeddings:
-        head = emb
+    emb, norm, head = checkpoint.verifier_keys(target, files)
     tensors = checkpoint.load_tensors(
         target, {emb, norm, head}, files, dtype=torch.bfloat16
     )

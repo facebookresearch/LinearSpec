@@ -16,7 +16,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def cli(root: Path, *extra: str, success: bool = True) -> str:
+def cli(
+    root: Path, *extra: str, success: bool = True, use_tokenizer: bool = False
+) -> str:
     env = dict(
         os.environ,
         CUDA_VISIBLE_DEVICES="",
@@ -40,8 +42,7 @@ def cli(root: Path, *extra: str, success: bool = True) -> str:
             "new run",
             "--device",
             "cpu",
-            "--mask-token-id",
-            "511",
+            *([] if use_tokenizer else ["--mask-token-id", "511"]),
             *extra,
         ],
         cwd=root,
@@ -69,9 +70,9 @@ def test_local_training(tmp_path):
         quickstart["make_inputs"](tmp_path)
     tokenizer = Tokenizer(WordLevel({str(i): i for i in range(512)}, unk_token="0"))
     tokenizer.pre_tokenizer = Whitespace()
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="0").save_pretrained(
-        tmp_path / "verifier"
-    )
+    PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer, unk_token="0", mask_token="511"
+    ).save_pretrained(tmp_path / "verifier")
     stdout = cli(
         tmp_path,
         "--max-steps",
@@ -82,12 +83,15 @@ def test_local_training(tmp_path):
         "3 4 5 6",
         "--max-new",
         "3",
+        use_tokenizer=True,
     )
     assert '"steps": 1, "skipped_documents": 0' in stdout
     assert '"output_ids"' in stdout
     work = tmp_path / "new run"
     report = json.loads((work / "report.json").read_text())
     assert report["capture_ids"] == [19, 20, 21, 22, 23]
+    assert report["options"]["mask_token_id"] == 511
+    assert json.loads((work / "short/config.json").read_text())["mask_token_id"] == 511
     assert report["splits"]["train"]["documents"] == 4
     assert report["splits"]["eval"] == {"documents": 1, "anchors": 104}
     assert report["anchors"]["anchors"] == 104
@@ -118,6 +122,44 @@ def test_local_training(tmp_path):
     assert [json.loads(row)["anchor"] for row in records] == list(range(8, 112))
     assert "already exists" in cli(tmp_path, success=False)
     assert json.loads((work / "report.json").read_text()) == report
+
+
+@pytest.mark.parametrize(
+    "arm,width", [("linearspec-4b", 4096), ("linearspec-9b", 2560)]
+)
+def test_wrong_32_layer_target_stops_before_capture(tmp_path, arm, width):
+    model = tmp_path / "verifier"
+    model.mkdir()
+    text = {"model_type": "qwen3_5_text", "num_hidden_layers": 32, "hidden_size": width}
+    (model / "config.json").write_text(json.dumps({"text_config": text}))
+    for split in ("train", "eval"):
+        (tmp_path / f"{split}.jsonl").touch()
+    error = cli(tmp_path, "--arm", arm, success=False)
+    assert arm in error and str(width) in error
+    assert not (tmp_path / "new run").exists()
+
+
+@pytest.mark.parametrize("case", ["broken", "config_only", "prompt_without_vocab"])
+def test_broken_tokenizer_fails_before_capture(tmp_path, case):
+    pytest.importorskip("transformers")
+    model = tmp_path / "verifier"
+    model.mkdir()
+    text = {"model_type": "qwen3_5_text", "num_hidden_layers": 24, "vocab_size": 512}
+    config = {"model_type": "qwen3_5", "text_config": text}
+    (model / "config.json").write_text(json.dumps(config))
+    (model / "model.safetensors").touch()
+    if case == "broken":
+        (model / "tokenizer.json").write_text("not a tokenizer")
+    elif case == "prompt_without_vocab":
+        (model / "tokenizer_config.json").write_text("{}")
+    for split in ("train", "eval"):
+        (tmp_path / f"{split}.jsonl").touch()
+    if case == "prompt_without_vocab":
+        error = cli(tmp_path, "--prompt", "hello", success=False)
+    else:
+        error = cli(tmp_path, use_tokenizer=True, success=False)
+    assert "local text tokenizer" in error and "--mask-token-id" in error
+    assert not (tmp_path / "new run").exists()
 
 
 @pytest.mark.parametrize(

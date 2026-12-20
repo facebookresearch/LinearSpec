@@ -28,6 +28,8 @@ def check_inputs(args: argparse.Namespace) -> dict:
     """Fail before loading a model or creating outputs, including on split overlap."""
     from linear_spec.data._io import json_rows
     from linear_spec.data.regen_filter import keep, validate
+    from linear_spec.speculators_ext.arms import validate_arm_width
+    from linear_spec.speculators_ext.mask_token import resolve_mask_token_id
 
     work = args.work_dir
     if work.exists() or work.is_symlink():
@@ -49,26 +51,27 @@ def check_inputs(args: argparse.Namespace) -> dict:
         or text.get("num_hidden_layers") != depth
     ):
         raise ValueError(f"{args.arm} requires a dense {depth}-layer Qwen3.5 target")
+    validate_arm_width(args.arm, text)
     vocab = text.get("vocab_size")
     if not isinstance(vocab, int) or vocab < 1:
         raise ValueError("Expected a positive vocab_size in the text config")
-    if args.mask_token_id is not None and not 0 <= args.mask_token_id < vocab:
-        raise ValueError("--mask-token-id is outside the target vocabulary")
     if not any(
         (args.model / name).is_file()
         for name in ("model.safetensors", "model.safetensors.index.json")
     ):
         raise ValueError("Expected local safetensors weights or an index in --model")
 
-    if args.mask_token_id is None or args.prompt is not None:
-        if not any(
-            (args.model / name).is_file()
-            for name in ("tokenizer.json", "tokenizer_config.json", "vocab.json")
-        ):
-            raise ValueError(
-                "Missing local tokenizer. Supply one, or pass --mask-token-id "
-                "and omit --prompt for a tokenizer-free run."
-            )
+    # Validate the actual tokenizer before capture and pass the resolved ID
+    # through to the training worker. Text-only runs never load AutoProcessor.
+    if (args.mask_token_id is None or args.prompt is not None) and find_spec(
+        "transformers"
+    ) is None:
+        raise ValueError(
+            "Missing transformers. See docs/setup.md for training dependencies."
+        )
+    args.mask_token_id = resolve_mask_token_id(
+        args.model, vocab, args.mask_token_id, require_tokenizer=args.prompt is not None
+    )
 
     training_keys = set()
     counts = {}

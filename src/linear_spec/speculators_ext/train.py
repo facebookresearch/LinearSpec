@@ -25,19 +25,42 @@ if TYPE_CHECKING:
     from .model import LinearSpecConfig, LinearSpecDraftModel
 
 
+def _read_mask(path: Path, f: safe_open) -> Tensor:
+    mask = f.get_tensor("loss_mask")
+    if mask.ndim != 1 or not ((mask == 0) | (mask == 1)).all():
+        raise ValueError(f"{path}: expected a binary loss_mask vector")
+    return mask
+
+
+def _has_anchors(path: Path, model: LinearSpecDraftModel) -> bool:
+    with safe_open(str(path), framework="pt", device="cpu") as f:
+        mask = _read_mask(path, f)
+        if mask[: -model.block_size].any():
+            return True
+        # Only skipped files bypass the normal per-rank read. Validate them here
+        # so a malformed capture cannot be mistaken for a short document.
+        _read_capture(path, model.config, f, mask)
+        return False
+
+
 def read_capture(path: Path, config: LinearSpecConfig) -> dict[str, Tensor]:
     """Read one document, preserving the order of the captured residual streams."""
     with safe_open(str(path), framework="pt", device="cpu") as f:
-        layers = json.loads((f.metadata() or {}).get("capture_ids", "null"))
-        if layers != list(config.aux_hidden_state_layer_ids):
-            raise ValueError(
-                f"{path}: capture_ids {layers} != {config.aux_hidden_state_layer_ids}"
-            )
-        tokens = f.get_tensor("token_ids")
-        mask = f.get_tensor("loss_mask")
-        hidden = f.get_tensor("aux_hidden_states")
-        targets = f.get_tensor("target_ids")
-        coordinates = read_positions(f, mask)
+        return _read_capture(path, config, f, _read_mask(path, f))
+
+
+def _read_capture(
+    path: Path, config: LinearSpecConfig, f: safe_open, mask: Tensor
+) -> dict[str, Tensor]:
+    layers = json.loads((f.metadata() or {}).get("capture_ids", "null"))
+    if layers != list(config.aux_hidden_state_layer_ids):
+        raise ValueError(
+            f"{path}: capture_ids {layers} != {config.aux_hidden_state_layer_ids}"
+        )
+    tokens = f.get_tensor("token_ids")
+    hidden = f.get_tensor("aux_hidden_states")
+    targets = f.get_tensor("target_ids")
+    coordinates = read_positions(f, mask)
     if tokens.ndim != 1 or tokens.shape != mask.shape or tokens.shape != targets.shape:
         raise ValueError(
             f"{path}: expected token_ids, loss_mask and target_ids of shape [T]"
@@ -53,8 +76,6 @@ def read_capture(path: Path, config: LinearSpecConfig) -> dict[str, Tensor]:
             or ((ids < 0) | (ids >= config.draft_vocab_size)).any()
         ):
             raise ValueError(f"{path}: invalid vocabulary indices")
-    if not ((mask == 0) | (mask == 1)).all():
-        raise ValueError(f"{path}: expected a binary loss mask")
     return {
         **coordinates,
         "hidden_states": hidden.flatten(1)[None],
@@ -196,7 +217,7 @@ def _train(args: argparse.Namespace, workers: Workers) -> TrainingBackend:
         optimizer = optimizer_for(model, args.lr)
     if args.device == "cuda" and workers.rank == 0:
         print(json.dumps(asdict(selected)), flush=True)
-    files, skipped = workers.manifest(files, model.block_size)
+    files, skipped = workers.manifest(files, lambda path: _has_anchors(path, model))
     forward = workers.wrap(model)
     if workers.size > 1:
         # Same initialization and shuffle, independent anchor sampling streams.
@@ -212,10 +233,9 @@ def _train(args: argparse.Namespace, workers: Workers) -> TrainingBackend:
                 batch = read_capture(path, model.config)
                 eligible = int(batch["loss_mask"][0, : -model.block_size].sum())
                 if not eligible:
-                    if workers.size > 1:
-                        raise ValueError("Capture became ineligible after selection")
-                    skipped += 1
-                    continue
+                    raise ValueError(
+                        f"{path}: capture became ineligible after selection"
+                    )
                 count = min(args.max_anchors, eligible)
                 batch = {k: v.to(args.device) for k, v in batch.items()}
                 if args.device == "cpu":
@@ -256,10 +276,6 @@ def _train(args: argparse.Namespace, workers: Workers) -> TrainingBackend:
                 break
         if step == horizon:
             break
-    if step == 0:
-        raise ValueError(
-            "No eligible anchors: a supervised position must precede the last block_size tokens"
-        )
     summary = {"steps": step, "skipped_documents": skipped, "output": str(args.output)}
     if workers.size == 1:
         model.save_draft(args.output)

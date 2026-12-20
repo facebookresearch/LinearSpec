@@ -437,17 +437,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
         """Initialize fresh layers from a local verifier before applying a draft."""
         path = self.config.speculators_config.verifier.name_or_path
         files = checkpoint.weight_map(path)
-        root = (
-            "model.language_model."
-            if "model.language_model.embed_tokens.weight" in files
-            else "model."
-        )
-        emb, norm = root + "embed_tokens.weight", root + "norm.weight"
-        head = "lm_head.weight"
-        if head not in files:
-            if not checkpoint.text_config(path).get("tie_word_embeddings", False):
-                raise ValueError("Untied verifier has no lm_head.weight")
-            head = emb
+        emb, norm, head = checkpoint.verifier_keys(path, files)
         tensors = checkpoint.load_tensors(path, {emb, norm, head}, files)
         self.embed_tokens.weight.copy_(tensors[emb])
         self.verifier_norm.weight.copy_(tensors[norm])

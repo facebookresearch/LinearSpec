@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ..target_model import checkpoint
-from .config_builder import build_config
-from .model import LinearSpecConfig
+if TYPE_CHECKING:
+    from .model import LinearSpecConfig
 
 # These are alternate names, not copies of the recipes. DFlash shares a key
 # across the two 32-layer targets; their widths come from the verifier.
@@ -26,6 +26,27 @@ ARM_ALIASES = {
 }
 
 
+def validate_arm_width(name: str, text: dict) -> None:
+    """Distinguish size-specific 32-layer recipes after the depth check."""
+    sizes = {
+        alias.rsplit("-", 1)[1]
+        for alias, key in ARM_ALIASES.items()
+        if name in (alias, key)
+    }
+    if sizes == {"4b"}:
+        expected = 2560
+    elif sizes == {"9b"}:
+        expected = 4096
+    else:
+        # The shared dflash_zlab key, custom names and 2B need no width check.
+        return
+    actual = text.get("hidden_size")
+    if not isinstance(actual, int) or actual != expected:
+        raise ValueError(
+            f"Arm {name!r} requires hidden_size={expected}, got {actual!r}"
+        )
+
+
 def config_for_arm(
     verifier: str,
     arms: Path,
@@ -35,10 +56,13 @@ def config_for_arm(
     mask_token_id: int | None = None,
     device: str = "cuda",
 ) -> LinearSpecConfig:
+    from ..target_model import checkpoint
+
     recipes = json.loads(arms.read_text(encoding="utf-8"))["arms"]
+    # A custom file can define its own recipe under a short name.
+    explicit_alias = name in recipes and name in ARM_ALIASES
     for alias, key in ARM_ALIASES.items():
         if key in recipes:
-            # An explicit key in a custom --arms file always takes precedence.
             recipes.setdefault(alias, recipes[key])
     if name not in recipes:
         raise ValueError(f"Unknown arm {name!r}; expected one of {', '.join(recipes)}")
@@ -49,10 +73,16 @@ def config_for_arm(
         raise ValueError("Pass --lift-init for fresh LinearSpec training only")
     if lift_init is not None:
         options["top_lift_init"] = str(lift_init.resolve(strict=True))
-    depth = checkpoint.text_config(verifier)["num_hidden_layers"]
+    text = checkpoint.text_config(verifier)
+    depth = text["num_hidden_layers"]
     last = recipe["capture_ids"][-1]
     if last != depth - (1 if linear else 2):
         raise ValueError(f"Arm {name!r} does not match a {depth}-layer verifier")
+    if not explicit_alias:
+        validate_arm_width(name, text)
+
+    from .config_builder import build_config
+
     return build_config(
         verifier,
         recipe["capture_ids"],

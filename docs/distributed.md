@@ -35,8 +35,9 @@ For two updates in one epoch, provide at least four eligible documents.
 visible device list. Set `CUDA_VISIBLE_DEVICES` before launch if needed; the
 same list must be visible to every process. Choose `--nproc-per-node` no
 larger than that list. This trainer supports one node, not model sharding.
-Plain `python scripts/train/train.py ...` still uses one device and the
-original per-document loop.
+Plain `python scripts/train/train.py ...` uses one device and one document
+per update. It applies the same eligibility filter before the first shuffle
+and computes the schedule using only eligible documents.
 
 The [recipe table](training.md#choose-a-recipe-and-capture-the-right-layers)
 lists capture IDs for each target and baseline. For DFlash or DSpark use the

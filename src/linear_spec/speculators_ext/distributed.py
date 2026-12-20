@@ -5,14 +5,13 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 import torch.distributed as dist
-from safetensors import safe_open
 from torch import Tensor, nn
 from torch.nn.parallel import DistributedDataParallel
 
@@ -44,28 +43,27 @@ class Workers:
             dist.all_gather_object(errors, detail)
             raise RuntimeError("; ".join(msg for msg in errors if msg)) from cause
 
-    def manifest(self, paths: list[Path], block: int) -> tuple[list[Path], int]:
-        """Filter once, before shuffling. Never skip a rank during a DDP step."""
-        if self.size == 1:
-            return paths, 0
+    def manifest(
+        self, paths: list[Path], is_eligible: Callable[[Path], bool]
+    ) -> tuple[list[Path], int]:
+        """Filter once, before scheduling and shuffling. Never skip a rank mid-step."""
         result: list[tuple[list[Path], int]] = [([], 0)]
         with self.checked("capture selection"):
             if self.rank == 0:
-                eligible = []
-                for path in paths:
-                    with safe_open(str(path), framework="pt", device="cpu") as f:
-                        mask = f.get_tensor("loss_mask")
-                    if mask.ndim != 1 or not ((mask == 0) | (mask == 1)).all():
-                        raise ValueError(f"{path}: expected a binary loss_mask vector")
-                    if mask[:-block].any():
-                        eligible.append(path)
+                eligible = [path for path in paths if is_eligible(path)]
+                if not eligible and self.size == 1:
+                    raise ValueError(
+                        "No eligible anchors: a supervised position must precede "
+                        "the last block_size tokens"
+                    )
                 if len(eligible) < self.size:
                     raise ValueError(
                         f"Need at least {self.size} eligible captures for one DDP "
                         f"update; found {len(eligible)} of {len(paths)}"
                     )
                 result[0] = (eligible, len(paths) - len(eligible))
-        dist.broadcast_object_list(result, src=0)
+        if self.size > 1:
+            dist.broadcast_object_list(result, src=0)
         return result[0]
 
     def shard(self, paths: list[Path]) -> list[Path]:

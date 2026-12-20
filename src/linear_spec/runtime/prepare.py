@@ -14,8 +14,9 @@ STUB_MARKER = "linear_spec_stub"
 
 
 def read_config(directory: Path) -> dict[str, Any]:
-    raw = json.loads((directory / "config.json").read_text())
-    return raw.get("text_config", raw)
+    from ..target_model.checkpoint import text_config
+
+    return text_config(directory)
 
 
 def validate_target(target: dict[str, Any]) -> None:

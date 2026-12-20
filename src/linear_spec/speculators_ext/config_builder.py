@@ -7,9 +7,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from speculators.models.dflash.core import DFlashDraftModel
-from speculators.train.cli import create_transformer_layer_config, resolve_mask_token_id
+from speculators.train.cli import create_transformer_layer_config
 
 from ..target_model import checkpoint
+from .mask_token import resolve_mask_token_id
 from .model import LinearSpecConfig
 
 
@@ -65,8 +66,6 @@ def build_config(
                 k: v for k, v in rope.items() if k != "mrope_section"
             }
     mask = resolve_mask_token_id(verifier, layer_config.vocab_size, mask_token_id)
-    if not 0 <= mask < layer_config.vocab_size:
-        raise ValueError("Mask token is outside the verifier's embedding table")
     base = DFlashDraftModel._build_base_config_kwargs(
         "linear_spec",
         layer_config,

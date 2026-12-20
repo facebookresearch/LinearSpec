@@ -13,7 +13,7 @@ if find_spec("speculators") is None:
 
 from transformers import Qwen3_5TextConfig
 
-from linear_spec.speculators_ext.arms import config_for_arm
+from linear_spec.speculators_ext.arms import ARM_ALIASES, config_for_arm
 
 
 ARMS = Path(__file__).resolve().parents[2] / "configs/e3/arms.json"
@@ -34,8 +34,13 @@ ARMS = Path(__file__).resolve().parents[2] / "configs/e3/arms.json"
     ],
 )
 def test_alias_matches_original(tmp_path, alias, key):
-    depth = 24 if alias.endswith("-2b") else 32
-    Qwen3_5TextConfig(num_hidden_layers=depth).save_pretrained(tmp_path)
+    # Keep the tiny 24-layer quickstart valid alongside both released widths.
+    depth, width = {"2b": (24, 32), "4b": (32, 2560), "9b": (32, 4096)}[
+        alias.rsplit("-", 1)[1]
+    ]
+    Qwen3_5TextConfig(num_hidden_layers=depth, hidden_size=width).save_pretrained(
+        tmp_path
+    )
     lift = None
     if alias.startswith("linearspec-"):
         lift = tmp_path / "lift.pt"
@@ -53,6 +58,37 @@ def test_alias_matches_original(tmp_path, alias, key):
     subset = tmp_path / "subset.json"
     subset.write_text(json.dumps({"arms": {key: recipe}}), encoding="utf-8")
     assert build(subset, alias) == original
+
+
+@pytest.mark.parametrize("method", ["linearspec", "dflash", "dspark"])
+@pytest.mark.parametrize(
+    "size,expected,wrong", [("4b", 2560, 4096), ("9b", 4096, 2560)]
+)
+def test_rejects_other_32_layer_width(tmp_path, method, size, expected, wrong):
+    Qwen3_5TextConfig(num_hidden_layers=32, hidden_size=wrong).save_pretrained(tmp_path)
+    lift = None
+    if method == "linearspec":
+        lift = tmp_path / "lift.pt"
+        lift.touch()
+    alias = f"{method}-{size}"
+    names = [alias]
+    if method != "dflash":  # The original DFlash key works with both widths.
+        names.append(ARM_ALIASES[alias])
+    for name in names:
+        with pytest.raises(ValueError, match=f"hidden_size={expected}"):
+            config_for_arm(str(tmp_path), ARMS, name, lift_init=lift, device="cpu")
+
+
+def test_explicit_custom_alias_does_not_inherit_width(tmp_path):
+    Qwen3_5TextConfig(num_hidden_layers=32, hidden_size=4096).save_pretrained(tmp_path)
+    recipes = json.loads(ARMS.read_text(encoding="utf-8"))["arms"]
+    recipes["dflash-4b"] = recipes["dspark_zlab_q9"]
+    path = tmp_path / "custom.json"
+    path.write_text(json.dumps({"arms": recipes}), encoding="utf-8")
+    config = config_for_arm(
+        str(tmp_path), path, "dflash-4b", mask_token_id=3, device="cpu"
+    )
+    assert config.markov_head == "vanilla"
 
 
 def test_custom_keys_take_precedence(tmp_path):
