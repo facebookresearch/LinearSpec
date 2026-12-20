@@ -68,6 +68,8 @@ python examples/train_local.py --model "$MODEL" --arm linearspec-2b \
   --train "$INPUT" --eval "$EVAL" --work-dir "$RUN" --device cuda
 ```
 
+For the original LinearSpec training computation, use `--backend paper` on CUDA. It selects the 4B chunked loss or the 2B/9B fused Triton loss and compiles the training forward. `--backend reference` keeps the portable PyTorch implementation. The default, `auto`, chooses between them. See [training backends](docs/training.md#choose-a-training-backend) for supported shapes, memory settings and the difference from serving.
+
 ## Support and known limits
 
 | Path | Scope |

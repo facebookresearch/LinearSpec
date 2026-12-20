@@ -9,6 +9,7 @@ import json
 import math
 import random
 from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -124,12 +125,48 @@ def _new_model(args: argparse.Namespace) -> LinearSpecDraftModel:
     return model
 
 
-def train(args: argparse.Namespace) -> None:
+@dataclass(frozen=True)
+class TrainingBackend:
+    backend: str
+    ce_rows: int
+    paper_version: str | None = None
+
+
+def _configure_backend(
+    model: LinearSpecDraftModel,
+    *,
+    backend: str,
+    device: str,
+    ce_rows: int | None,
+    reference_ce_rows: int = 256,
+) -> TrainingBackend:
+    reference = TrainingBackend("reference", ce_rows or reference_ce_rows)
+    if backend == "reference":
+        return reference
+    if device != "cuda":
+        reason = "requires --device cuda"
+    elif ce_rows is not None and ce_rows % 16:
+        reason = "requires --ce-rows to be a multiple of 16"
+    else:
+        from .paper_loss import paper_version
+
+        # Inspect the actual configuration, including for --init-draft. Once
+        # selected, never hide a kernel error by retrying in reference mode.
+        if paper_version(model.config) is not None:
+            version = model.enable_paper_training()
+            return TrainingBackend("paper", ce_rows or 2048, version)
+        reason = "requires a compatible LinearSpec target-top recipe, not a baseline or custom shape"
+    if backend == "paper":
+        raise ValueError(f"--backend paper {reason}")
+    return reference
+
+
+def train(args: argparse.Namespace) -> TrainingBackend:
     with local_workers(args.device) as workers:
-        _train(args, workers)
+        return _train(args, workers)
 
 
-def _train(args: argparse.Namespace, workers: Workers) -> None:
+def _train(args: argparse.Namespace, workers: Workers) -> TrainingBackend:
     files = []
     with workers.checked("input paths"):
         if workers.rank == 0:
@@ -146,9 +183,19 @@ def _train(args: argparse.Namespace, workers: Workers) -> None:
     torch.manual_seed(args.seed)
     with workers.checked("model initialization"):
         model = _new_model(args).to(args.device).train()
+        # Install the backend before enabling its checkpointing hooks.
+        selected = _configure_backend(
+            model,
+            backend=args.backend,
+            device=args.device,
+            ce_rows=args.ce_rows,
+            reference_ce_rows=args.reference_ce_rows,
+        )
         if args.gradient_checkpointing:
             model.gradient_checkpointing_enable()
         optimizer = optimizer_for(model, args.lr)
+    if args.device == "cuda" and workers.rank == 0:
+        print(json.dumps(asdict(selected)), flush=True)
     files, skipped = workers.manifest(files, model.block_size)
     forward = workers.wrap(model)
     if workers.size > 1:
@@ -181,7 +228,7 @@ def _train(args: argparse.Namespace, workers: Workers) -> None:
                     args.device, dtype=torch.bfloat16, enabled=args.device == "cuda"
                 ):
                     _, loss, metrics = forward(
-                        **batch, max_anchors=count, ce_rows=args.ce_rows
+                        **batch, max_anchors=count, ce_rows=selected.ce_rows
                     )
                 if not metrics["full_acc_total"].item():
                     raise ValueError(
@@ -229,6 +276,7 @@ def _train(args: argparse.Namespace, workers: Workers) -> None:
                     model.save_draft(staged)
     if workers.rank == 0:
         print(json.dumps(summary), flush=True)
+    return selected
 
 
 def _positive(value: str) -> int:
@@ -239,8 +287,11 @@ def _positive(value: str) -> int:
 
 
 def main(
-    argv: Sequence[str] | None = None, *, default_arms: Path | None = None
-) -> None:
+    argv: Sequence[str] | None = None,
+    *,
+    default_arms: Path | None = None,
+    reference_ce_rows: int = 256,
+) -> TrainingBackend:
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog=(
@@ -275,8 +326,19 @@ def main(
         "--mask-token-id", type=int, help="Override the local tokenizer's mask token"
     )
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "paper", "reference"),
+        default="auto",
+        help="Auto uses paper for supported CUDA LinearSpec drafts and aligned CE chunks, otherwise reference",
+    )
     parser.add_argument("--max-anchors", type=_positive, default=64)
-    parser.add_argument("--ce-rows", type=_positive, default=256)
+    parser.set_defaults(reference_ce_rows=reference_ce_rows)
+    parser.add_argument(
+        "--ce-rows",
+        type=_positive,
+        help=f"CE chunk size: paper uses multiples of 16 (default 2048); reference defaults to {reference_ce_rows}",
+    )
     parser.add_argument("--epochs", type=_positive, default=1)
     parser.add_argument("--max-steps", type=_positive)
     parser.add_argument("--lr", type=float, default=8.5e-4)
@@ -290,9 +352,14 @@ def main(
         parser.error("--arm requires --arms")
     if not math.isfinite(args.lr) or args.lr <= 0:
         parser.error("--lr must be finite and positive")
+    if args.backend == "paper":
+        if args.device != "cuda":
+            parser.error("--backend paper requires --device cuda")
+        if args.ce_rows is not None and args.ce_rows % 16:
+            parser.error("--backend paper requires --ce-rows to be a multiple of 16")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("--device cuda requested but CUDA is unavailable")
-    train(args)
+    return train(args)
 
 
 if __name__ == "__main__":

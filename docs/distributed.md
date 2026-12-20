@@ -8,6 +8,8 @@ reproduction of the paper's distributed batching, schedule or throughput.
 
 ## Two GPUs
 
+Use the same [training backend](training.md#choose-a-training-backend) on all ranks. `--backend paper` selects the compiled LinearSpec forward before DDP wraps the module. Use `--backend reference` to keep the previous PyTorch loss. Each process compiles for its own input shapes, so allow time for first-step compilation. `--ce-rows` is a per-rank limit, not a global batch size.
+
 Use the [training environment](setup.md#training-and-capture). Run from the
 repository root with two visible BF16-capable GPUs, a local target, and
 [training captures](data.md) accessible at the same paths to every process.

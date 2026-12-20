@@ -119,6 +119,32 @@ def test_optimization_and_reload(verifier, arm, tmp_path):
 
 
 @torch.no_grad()
+def test_paper_feature_ignores_padded_anchors(verifier, tmp_path, monkeypatch):
+    from linear_spec.speculators_ext import paper_loss
+    from linear_spec.speculators_ext.model import _anchor_gap
+
+    model = _model(verifier, LINEAR, tmp_path).train()
+    batch = _batch(model, verifier)
+    batch.pop("max_anchors")
+    batch["loss_mask"].zero_()
+    batch["loss_mask"][:, -17:] = 1  # Just one eligible anchor.
+    _, _, reference = model(**batch, max_anchors=1)
+    observed = []
+
+    def record(hidden, *args, rows, version, **kwargs):
+        observed.append((rows, version))
+        return hidden.sum() * 0, {}
+
+    # Exercise just the paper feature reduction and dispatch on CPU. The actual
+    # fused kernels are tested separately on CUDA.
+    monkeypatch.setattr(model, "_paper_version", "v3")
+    monkeypatch.setattr(model, "_compiled_anchor_gap", _anchor_gap, raising=False)
+    monkeypatch.setattr(paper_loss, "compute_paper_loss", record)
+    _, _, padded = model(**batch, max_anchors=4)
+    assert observed == [(2048, "v3")]
+    torch.testing.assert_close(padded["top_feature_sum"], reference["top_feature_sum"])
+
+
 def test_continuation_matches_qwen(verifier, tmp_path):
     """With true inputs, continuing the four copied layers must recover the target."""
     model = _model(verifier, LINEAR, tmp_path).eval()

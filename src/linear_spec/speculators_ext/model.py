@@ -93,6 +93,19 @@ def _autocast_dtype(device: torch.device) -> torch.dtype | None:
     return None
 
 
+def _anchor_gap(x: Tensor, want: Tensor, valid: Tensor) -> Tensor:
+    cos = F.cosine_similarity(x.float(), want.float(), dim=-1)
+    gap = 1.0 - cos
+    return (gap * valid).sum() / valid.sum().clamp(min=1)
+
+
+@torch.compiler.disable
+def _checkpoint_attention(layer: nn.Module, *args: Any) -> Tensor:
+    # Keep the original graph boundary without storing unused refinement state.
+    # The attention layer selects its own compiled FlexAttention callable here.
+    return activation_checkpoint(layer, *args, use_reentrant=False)
+
+
 @SpeculatorModel.register("linear_spec")
 class LinearSpecDraftModel(DFlashDraftModel):
     config_class: ClassVar[type[LinearSpecConfig]] = LinearSpecConfig
@@ -106,6 +119,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
         if self.use_draft_vocab:
             raise ValueError("Expected the full verifier vocabulary")
         self._checkpoint_blocks = False
+        self._paper_version: Literal["v2", "v3"] | None = None
         self._target_dims: dict[int, GDNDims] = {}
         self.top = nn.ModuleList()
         self.slot_embedding = None
@@ -163,15 +177,62 @@ class LinearSpecDraftModel(DFlashDraftModel):
             if p.requires_grad and n.startswith("top.") and ".lag_" not in n
         ]
 
+    def enable_paper_training(self) -> str:
+        """Opt in before checkpointing and DDP, without changing checkpoint keys."""
+        from .paper_loss import paper_version
+
+        if self._paper_version is not None:
+            return self._paper_version
+        version = paper_version(self.config)
+        if not self.top or version is None:
+            raise ValueError(
+                "Paper training needs a supported 2B, 4B or 9B LinearSpec recipe"
+            )
+        if (
+            not self.verifier_lm_head.weight.is_cuda
+            or not torch.cuda.is_bf16_supported(including_emulation=False)
+        ):
+            raise ValueError("Move the model to a native BF16 CUDA device first")
+        if self._checkpoint_blocks:
+            raise ValueError(
+                "Select the training backend before enabling gradient checkpointing"
+            )
+        self._paper_version = version
+        self._compiled_anchor_gap = torch.compile(_anchor_gap)
+        self._set_block_checkpointing(False)
+        # The research code compiles the training forward, not the evaluation
+        # backbone or the DDP wrapper. Compile only this instance on opt-in.
+        self.forward = torch.compile(self.forward)
+        return version
+
     def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs=None) -> None:
-        self._checkpoint_blocks = True
+        if self._paper_version is not None and not self._checkpoint_blocks:
+            # The base hook marks the frozen embedding output as requiring a
+            # gradient, which also determines the compiled lift graph boundary.
+            super().gradient_checkpointing_enable(gradient_checkpointing_kwargs)
+        self._set_block_checkpointing(True)
 
     def gradient_checkpointing_disable(self) -> None:
-        self._checkpoint_blocks = False
+        if self._paper_version is not None and self._checkpoint_blocks:
+            super().gradient_checkpointing_disable()
+            if getattr(self, "_require_grads_hook", None) is not None:
+                self.disable_input_require_grads()
+        self._set_block_checkpointing(False)
+
+    def _set_block_checkpointing(self, on: bool) -> None:
+        self._checkpoint_blocks = on
+        if self._paper_version is not None:
+            for mod in self.modules():
+                if isinstance(mod, target_top.AttentionContinuation):
+                    mod.compiled_attention = on
 
     def _block(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         """``fn(*args, **kwargs)``, recomputed in backward when checkpointing."""
         if self._checkpoint_blocks and self.training and torch.is_grad_enabled():
+            if self._paper_version is not None and isinstance(
+                fn, target_top.AttentionContinuation
+            ):
+                return _checkpoint_attention(fn, *args)
             return activation_checkpoint(fn, *args, use_reentrant=False, **kwargs)
         return fn(*args, **kwargs)
 
@@ -534,6 +595,13 @@ class LinearSpecDraftModel(DFlashDraftModel):
         features = torch.cat([features, (base * found)[..., None] / 16], dim=-1)
         return pointer_lib.PointerInputs(succ_ids, found, values, features)
 
+    @torch.compiler.disable
+    def _paper_feature_gap(self, hidden_states, idx, x, valid):
+        # Give the cosine reduction its own graph, as in the original training
+        # forward. Fusing it with the lift can change BF16 decoder gradients.
+        want = self._captured(hidden_states, self.config.top_layers[0])[idx]
+        return self._compiled_anchor_gap(x, want, valid)
+
     def _run_top(
         self,
         hidden_states,
@@ -543,14 +611,31 @@ class LinearSpecDraftModel(DFlashDraftModel):
         bundles,
         positions,
         block_positions,
+        anchor_valid=None,
     ):
         x = self._top_lift_rows(
             hidden_states, input_ids, document_ids, anchors, bundles
         )
         # Preserve the embedding stream's residual precision under autocast.
         x = x.to(self.embed_tokens.weight.dtype)
-        reference = self._captured(hidden_states, self.config.top_layers[0])[anchors]
-        feature = 1.0 - F.cosine_similarity(x[:, 0].float(), reference.float(), dim=-1)
+        if self._paper_version is not None:
+            # Preserve the research reduction over the full block. Only the
+            # anchor column contributes, but reducing a slice changes rounding.
+            block = self.block_size
+            pos = anchors[:, None] + torch.arange(block, device=x.device)
+            total = input_ids.shape[1]
+            idx = pos.clamp(max=total - 1)
+            docs = document_ids[0]
+            valid = (pos < total) & (docs[idx] == docs[anchors][:, None])
+            valid = valid & (torch.arange(block, device=x.device) == 0)
+            if anchor_valid is not None:
+                valid = valid & anchor_valid[:, None]
+            feature = self._paper_feature_gap(hidden_states, idx, x, valid)
+        else:
+            reference = self._captured(hidden_states, self.config.top_layers[0])
+            feature = 1.0 - F.cosine_similarity(
+                x[:, 0].float(), reference[anchors].float(), dim=-1
+            )
         for layer, mod in zip(self.config.top_layers, self.top):
             if isinstance(mod, target_top.GDNContinuation):
                 b = bundles[layer]
@@ -702,8 +787,10 @@ class LinearSpecDraftModel(DFlashDraftModel):
                 bundles,
                 position_ids,
                 block_positions,
+                anchor_valid=valid,
             )
-            feature = (feature * valid).sum() / valid.sum().clamp_min(1)
+            if self._paper_version is None:
+                feature = (feature * valid).sum() / valid.sum().clamp_min(1)
         else:
             hidden = self._run_dflash(
                 hidden_states,
@@ -757,10 +844,12 @@ class LinearSpecDraftModel(DFlashDraftModel):
         position_ids: Tensor | None = None,
         *,
         max_anchors: int = 512,
-        ce_rows: int = 256,
+        ce_rows: int | None = None,
         dpace_alpha: float = 0.5,
     ):
         """Teacher-forced CE against the verifier argmax, plus anchor feature loss."""
+        if ce_rows is None:
+            ce_rows = 2048 if self._paper_version is not None else 256
         b = self._blocks(
             hidden_states,
             input_ids,
@@ -771,7 +860,15 @@ class LinearSpecDraftModel(DFlashDraftModel):
             target_ids,
             max_anchors,
         )
-        loss, metrics = compute_metrics_from_hidden(
+        if self._paper_version is None:
+            score = compute_metrics_from_hidden
+            options = {}
+        else:
+            from .paper_loss import compute_paper_loss
+
+            score = compute_paper_loss
+            options = {"version": self._paper_version}
+        loss, metrics = score(
             b.hidden,
             self.verifier_lm_head,
             b.targets,
@@ -782,6 +879,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
             low_head=self._markov_low_head(),
             boost=b.boost,
             dpace_alpha=dpace_alpha,
+            **options,
         )
         if b.feature_loss is not None:
             metrics["top_feature_sum"] = b.feature_loss.detach()

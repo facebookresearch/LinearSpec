@@ -11,6 +11,27 @@ Already have tokenized training and held-out JSONL files? The
 [single-GPU example](single_gpu.md) runs capture, fitting, short training and
 offline evaluation in one command with per-stage timing and memory reports.
 
+## Choose a training backend
+
+Pass `--backend` to `scripts/train/train.py` or [the single-GPU example](single_gpu.md). It affects draft training only. It does not choose the [SGLang pointer head](inference.md), change the target or select a different inference algorithm.
+
+| Setting | Training path | CE rows per chunk when omitted |
+| --- | --- | ---: |
+| `paper` | Compiled LinearSpec training forward and the original model-size-specific cross-entropy (CE) implementation. Requires native BF16 CUDA and a matching recipe. | 2,048 |
+| `reference` | [Checkpointed PyTorch CE](../src/linear_spec/speculators_ext/label_loss.py) with no outer training-forward compilation. Use on CPU or CUDA. | 256 in the trainer; 64 in `train_local.py` |
+| `auto` (default) | Selects `paper` for compatible CUDA LinearSpec configurations and whole-block CE chunks, and `reference` otherwise. | Follows the selected backend |
+
+Use `--backend paper` to require the research path. It rejects CPU, incompatible layouts, and `--ce-rows` values that are not positive multiples of 16. DFlash, DSpark and the tiny CPU example use `reference` under `auto`. Neither `paper` nor `auto` retries a failed kernel in another backend. With CUDA, check the startup record on rank 0 for `backend`, `paper_version` and `ce_rows`. The single-GPU example also records them in `report.json` under `stages.train`.
+
+Backend selection checks the model layout, not every hyperparameter. Use the provided recipes for the paper's layer choices, rank, FLA state scan, lag heads and loss weights. Changing a custom recipe does not become a reproduction simply because the backend is `paper`.
+
+The original LinearSpec runs did not use a single loss kernel:
+
+- **4B (V2):** [chunked CE](../src/linear_spec/speculators_ext/paper_ce_v2.py) compiles the per-row statistics and recomputes projection chunks during the custom backward pass. The pointer path computes the boost gradient in FP32.
+- **2B and 9B (V3):** [fused head loss](../src/linear_spec/speculators_ext/fused_head_loss.py) uses Triton to combine the target projection, low-rank correction and pointer boost. It computes gradients while each chunk is resident and scales them in backward.
+
+Both use D-PACE weighting across the slots of a 16-token block, a frozen target output projection and an auxiliary anchor feature loss. The trainer uses BF16 autocast. Leave gradient checkpointing on for the closest match to the training setup. Initial compilation can take longer than a short run. Reduce `--ce-rows` in multiples of 16 if memory is tight. Smaller chunks can change numerical rounding. The backend is a run setting, not a saved weight format: choose it again when continuing with `--init-draft`.
+
 ## Choose a recipe and capture the right layers
 
 Pass either the short name or the original key to `--arm`. Both select the
@@ -65,7 +86,7 @@ python scripts/fit_lift.py --model "$MODEL" --captures "$RUN/captures" \
   --output "$RUN/lift.pt" --device cuda
 
 python scripts/train/train.py --model "$MODEL" --captures "$RUN/captures" \
-  --arm linearspec-4b --lift-init "$RUN/lift.pt" --device cuda \
+  --arm linearspec-4b --lift-init "$RUN/lift.pt" --device cuda --backend paper \
   --epochs 6 --lr 8.5e-4 --max-anchors 64 --ce-rows 256 --output "$RUN/short"
 ```
 
@@ -147,7 +168,7 @@ layer's input. Copied trainable parameters use 0.1 times the base learning
 rate. Training uses AdamW without weight decay, a cosine schedule with 4%
 warmup and no input noise.
 
-By default this reference trainer uses one device and one document per update.
+By default the local trainer uses one device and one document per update.
 For [single-node DDP](distributed.md), launch the same CLI under `torchrun`:
 each rank processes one document per update and gradients are averaged across
 ranks. Both modes shuffle with `--seed` (default 0). Neither mode reproduces
@@ -158,8 +179,8 @@ of identical optimization at this batch size. The default is one epoch on
 CPU. For real targets use a sufficiently large CUDA device with bfloat16,
 FLA and Triton. Reduce `--max-anchors` to bound state and activation memory,
 and `--ce-rows` to limit vocabulary projections. Block checkpointing is on
-by default. Checkpointed PyTorch CE trades extra computation for bounded
-logit memory. `--max-steps` caps the schedule as well as the update count.
+by default. Both loss backends bound logit memory by processing row chunks.
+`--max-steps` caps the schedule as well as the update count.
 For short inputs the inherited attention layer uses masked PyTorch SDPA when the context or the draft queries occupy less than one 128-token tile. This avoids a FlexAttention compilation failure on small CUDA batches. To check outputs and input gradients for those shapes on a GPU, run `python -m pytest -q tests/model/test_short_cuda.py` in the training environment.
 
 CPU is intended for small correctness checks:

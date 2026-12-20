@@ -12,7 +12,9 @@ import os
 import runpy
 import sys
 import time
+from dataclasses import asdict
 from importlib.util import find_spec
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,9 +113,9 @@ def check_inputs(args: argparse.Namespace) -> dict:
     return counts
 
 
-def _worker(entry: str, argv: list[str], peak) -> None:
-    """Execute an existing CLI in a fresh interpreter and read its own CUDA peak."""
-    if peak is not None:
+def _worker(entry: str, argv: list[str], device: str, result: Connection) -> None:
+    """Report the actual training backend and the stage's own CUDA peak."""
+    if device == "cuda":
         import torch
 
         if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(
@@ -123,13 +125,23 @@ def _worker(entry: str, argv: list[str], peak) -> None:
                 "--device cuda needs a visible GPU with native BF16 support"
             )
     sys.argv = [entry, *argv]
-    if entry.endswith(".py"):
+    stats = {}
+    if entry == "linear_spec.speculators_ext.train":
+        from linear_spec.speculators_ext.train import main as train
+
+        selected = train(
+            argv, default_arms=ROOT / "configs/e3/arms.json", reference_ce_rows=64
+        )
+        stats.update(asdict(selected))
+    elif entry.endswith(".py"):
         runpy.run_path(str(ROOT / entry), run_name="__main__")
     else:
         runpy.run_module(entry, run_name="__main__")
-    if peak is not None:
+    peak = None
+    if device == "cuda":
         torch.cuda.synchronize()
-        peak.value = torch.cuda.max_memory_allocated()
+        peak = torch.cuda.max_memory_allocated()
+    result.send({**stats, "peak_cuda_allocated_bytes": peak})
 
 
 def run_stage(name: str, entry: str, device: str, **options) -> dict:
@@ -144,21 +156,20 @@ def run_stage(name: str, entry: str, device: str, **options) -> dict:
     # Release the target before fitting/training, and isolate CPU capture from
     # optional GPU kernels that Transformers selects at import time.
     ctx = mp.get_context("spawn")
-    peak = ctx.RawValue("q", 0) if device == "cuda" else None
-    process = ctx.Process(target=_worker, args=(entry, argv, peak))
-    print(f"[{name}] starting", flush=True)
-    start = time.perf_counter()
-    process.start()
-    process.join()
-    elapsed = time.perf_counter() - start
-    if process.exitcode != 0:
-        raise SystemExit(
-            f"[{name}] failed after {elapsed:.2f}s (exit {process.exitcode})"
-        )
-    stats = {
-        "elapsed_seconds": round(elapsed, 3),
-        "peak_cuda_allocated_bytes": peak.value if peak is not None else None,
-    }
+    reader, writer = ctx.Pipe(duplex=False)
+    with reader, writer:
+        process = ctx.Process(target=_worker, args=(entry, argv, device, writer))
+        print(f"[{name}] starting", flush=True)
+        start = time.perf_counter()
+        process.start()
+        writer.close()
+        process.join()
+        elapsed = time.perf_counter() - start
+        if process.exitcode != 0:
+            raise SystemExit(
+                f"[{name}] failed after {elapsed:.2f}s (exit {process.exitcode})"
+            )
+        stats = {"elapsed_seconds": round(elapsed, 3), **reader.recv()}
     print(f"[{name}] {json.dumps(stats)}", flush=True)
     return stats
 
@@ -201,7 +212,8 @@ def pipeline(args: argparse.Namespace, counts: dict) -> None:
     )
     stage(
         "train",
-        "scripts/train/train.py",
+        "linear_spec.speculators_ext.train",
+        backend=args.backend,
         model=args.model,
         arm=args.arm,
         captures=captures,
@@ -244,8 +256,10 @@ def pipeline(args: argparse.Namespace, counts: dict) -> None:
             prompt=args.prompt,
             max_new=args.max_new,
         )
+    options = {k: v for k, v in vars(args).items() if k != "prompt"}
+    options["ce_rows"] = stages["train"]["ce_rows"]
     report = {
-        "options": {k: v for k, v in vars(args).items() if k != "prompt"},
+        "options": options,
         "capture_ids": layers,
         "splits": counts,
         "stages": stages,
@@ -306,10 +320,15 @@ def main() -> None:
         help="Anchors per update (default: 8)",
     )
     parser.add_argument(
+        "--backend",
+        choices=("auto", "paper", "reference"),
+        default="auto",
+        help="Training only: auto uses paper for supported CUDA LinearSpec drafts and aligned CE chunks, otherwise reference",
+    )
+    parser.add_argument(
         "--ce-rows",
         type=positive,
-        default=64,
-        help="Logit rows per loss chunk (default: 64)",
+        help="CE chunk size: paper uses multiples of 16 (default 2048); reference defaults to 64",
     )
     parser.add_argument(
         "--eval-anchors",
@@ -329,6 +348,11 @@ def main() -> None:
         parser.error("--seed must be a nonnegative 63-bit integer")
     if args.prompt == "":
         parser.error("--prompt must not be empty")
+    if args.backend == "paper":
+        if args.device != "cuda":
+            parser.error("--backend paper requires --device cuda")
+        if args.ce_rows is not None and args.ce_rows % 16:
+            parser.error("--backend paper requires --ce-rows to be a multiple of 16")
 
     sys.path.insert(0, str(ROOT / "src"))
     os.environ.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")

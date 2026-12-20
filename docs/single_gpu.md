@@ -33,8 +33,9 @@ scheduler already selects your device, omit `CUDA_VISIBLE_DEVICES=0`. Use
 chooses the five required [layer inputs](training.md#choose-a-recipe-and-capture-the-right-layers).
 The two 32-layer targets have the same capture IDs; match the size yourself.
 
-The command shows the defaults for the optional controls. It runs at most one
-epoch, one document per update. **`--max-steps` only caps training**: capture
+The example explicitly sets `--ce-rows 64` to limit memory. Omit that flag to
+use the selected backend's default. The script runs at most one epoch, one
+document per update. **`--max-steps` only caps training**: capture
 still reads every row, and evaluation visits every eligible held-out anchor.
 Start with small files. The seed controls projection sampling, training order
 and anchor selection. Keep the target, inputs, software versions and seed fixed
@@ -93,9 +94,14 @@ tokens each step. Both are teacher-forced diagnostics, not served throughput.
 Use greedy target completions for a greedy acceptance estimate. Two updates
 check the pipeline, not final draft quality.
 
+## Training backend and measurements
+
+The default [backend selection](training.md#choose-a-training-backend) uses the paper training path on supported CUDA LinearSpec layouts with whole-block chunks. For an explicit comparison, run the same splits and seed with `--backend paper` and `--backend reference` in separate new directories. Use the same `--ce-rows` on both sides. Check `stages.train.backend`, `stages.train.paper_version` and `stages.train.ce_rows` in the report. The optional final text generation always uses the reference decoder.
+
 ## A measured 2B smoke run
 
-As a sizing example, we ran the command above on one 80 GB SM80 GPU with a
+As a sizing example, we ran the reference path (`--backend reference`)
+on one 80 GB SM80 GPU with a
 local Qwen3.5-2B target, four synthetic training documents and one separate
 evaluation document. Each had 8 prompt tokens and 120 completion tokens.
 The run used two updates, 8 anchors per batch, 64 CE rows and no optional
