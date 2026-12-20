@@ -30,7 +30,7 @@ The [paper](https://arxiv.org/abs/2612.02985) compares against retrained DFlash 
 
 ## What you can reproduce
 
-This repository adapts the research implementation for standalone use. You can train a draft, inspect its proposals and compare it with plain decoding, DFlash and our DSpark reimplementation on your own inputs. The single-device trainer and local data pipeline replace the distributed experiment setup. The examples do not recreate the original training runs or the full benchmark suite.
+This repository adapts the research implementation for standalone use. You can train a draft, inspect its proposals and compare it with plain decoding, DFlash and our DSpark reimplementation on your own inputs. Use [one GPU](docs/single_gpu.md) or [single-node DDP](docs/distributed.md) with local captures. The reference trainer does not reproduce the paper's packed batches or distributed data collection. The [workload builders](docs/workloads.md) and [paired measurements](docs/paired_runs.md) support new comparisons, not a rerun of the full benchmark suite.
 
 The [paper reproduction guide](docs/reproduction.md) maps Tables 2–5 to the available scripts, explains which training phase to evaluate and distinguishes the original serving path from the portable alternatives.
 
@@ -73,7 +73,7 @@ python examples/train_local.py --model "$MODEL" --arm linearspec-2b \
 | Path | Scope |
 | --- | --- |
 | [Recipes](configs/e3/arms.json) | Dense Qwen3.5-2B, 4B and 9B targets. LinearSpec, DFlash and the paper's DSpark reimplementation. |
-| [Local training](docs/training.md) | One device, one document per update. Use text or [experimental image captures](docs/multimodal.md). This is not the paper's distributed training pipeline. |
+| [Local training](docs/training.md) | One document per worker per update. Run on a single device or use [torchrun on one node](docs/distributed.md). Supports text and [experimental image captures](docs/multimodal.md). |
 | [PyTorch reference](docs/reference.md) | Greedy text generation for one prompt. Recomputes the prefix to inspect token choices, not to benchmark speed. |
 | [Offline evaluation](docs/inference.md) | Teacher-forced acceptance on held-out captures. Use served runs to measure decode speed. |
 | [SGLang worker](docs/inference.md) | One GPU, greedy chains and a token ranking. The persistent head requires full SM80 (108 SMs). An experimental PyTorch head avoids that extension on other native-BF16 NVIDIA GPUs. H100 and consumer cards have not been validated. |
@@ -86,6 +86,7 @@ python examples/train_local.py --model "$MODEL" --arm linearspec-2b \
 - **Train:** [Split and capture data](docs/data.md), [fit the projection](docs/lift.md) on training documents only, then [train a draft](docs/training.md). DFlash and DSpark use different capture layers and skip the fit.
 - **Run:** Check your environment with `python -m linear_spec.doctor`. Use the matching target and trained draft for [reference generation](docs/reference.md) or [fused serving](docs/inference.md). Neither requires a trained DFlash baseline.
 - **Check correctness:** Add `--check-greedy` to the reference decoder, or [compare saved token sequences](docs/inference.md#check-greedy-parity) from two servers. Run `bash scripts/check_cpu.sh core` for the [offline CPU suite](docs/setup.md#cpu-tests-and-ci).
+- **Measure:** [Prepare short text, long text, exact-length retrieval or page images](docs/workloads.md). [Benchmark paired servers](docs/paired_runs.md#run-two-servers-side-by-side) and report decode speed, end-to-end time, acceptance length and token agreement together.
 - **Read the code:** [Draft model](src/linear_spec/speculators_ext/model.py) · [Offline evaluator](src/linear_spec/eval/evaluate.py) · [SGLang worker](src/linear_spec/runtime/sglang_gdn.py)
 
 ## Citation

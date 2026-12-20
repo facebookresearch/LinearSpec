@@ -147,9 +147,12 @@ layer's input. Copied trainable parameters use 0.1 times the base learning
 rate. Training uses AdamW without weight decay, a cosine schedule with 4%
 warmup and no input noise.
 
-This is a single-device reference trainer, not a replication of distributed
-batching or throughput. Each update uses one document, shuffled by `--seed`
-(default 0). It does not pack documents, generate captures online, or select
+By default this reference trainer uses one device and one document per update.
+For [single-node DDP](distributed.md), launch the same CLI under `torchrun`:
+each rank processes one document per update and gradients are averaged across
+ranks. Both modes shuffle with `--seed` (default 0). Neither mode reproduces
+the paper's batching or throughput. The trainer does not pack documents,
+generate captures online, or select
 a best epoch. The example learning rates are starting points, not a claim
 of identical optimization at this batch size. The default is one epoch on
 CPU. For real targets use a sufficiently large CUDA device with bfloat16,

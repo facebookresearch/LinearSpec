@@ -16,7 +16,9 @@ import torch
 from safetensors import safe_open
 from torch import Tensor
 
+from ..data._io import fresh_output
 from ..data.positions import read_positions
+from .distributed import Workers, local_workers
 
 if TYPE_CHECKING:
     from .model import LinearSpecConfig, LinearSpecDraftModel
@@ -123,68 +125,86 @@ def _new_model(args: argparse.Namespace) -> LinearSpecDraftModel:
 
 
 def train(args: argparse.Namespace) -> None:
-    if args.output.exists():
-        raise FileExistsError(f"Use a new output directory, not {args.output}")
-    files = sorted(
-        p for p in args.captures.iterdir() if p.is_file() and p.suffix == ".safetensors"
-    )
-    if not files:
-        raise ValueError("No .safetensors captures found")
+    with local_workers(args.device) as workers:
+        _train(args, workers)
+
+
+def _train(args: argparse.Namespace, workers: Workers) -> None:
+    files = []
+    with workers.checked("input paths"):
+        if workers.rank == 0:
+            if args.output.exists() or args.output.is_symlink():
+                raise FileExistsError(f"Use a new output directory, not {args.output}")
+            files = sorted(
+                p
+                for p in args.captures.iterdir()
+                if p.is_file() and p.suffix == ".safetensors"
+            )
+            if not files:
+                raise ValueError("No .safetensors captures found")
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
-    model = _new_model(args).to(args.device).train()
-    if args.gradient_checkpointing:
-        model.gradient_checkpointing_enable()
-    optimizer = optimizer_for(model, args.lr)
-    horizon = min(args.max_steps or math.inf, args.epochs * len(files))
+    with workers.checked("model initialization"):
+        model = _new_model(args).to(args.device).train()
+        if args.gradient_checkpointing:
+            model.gradient_checkpointing_enable()
+        optimizer = optimizer_for(model, args.lr)
+    files, skipped = workers.manifest(files, model.block_size)
+    forward = workers.wrap(model)
+    if workers.size > 1:
+        # Same initialization and shuffle, independent anchor sampling streams.
+        torch.manual_seed((args.seed + workers.rank) % (1 << 64))
+    updates = len(files) // workers.size
+    horizon = min(args.max_steps or math.inf, args.epochs * updates)
     base_rates = [group["lr"] for group in optimizer.param_groups]
-    step = skipped = 0
+    step = 0
     for epoch in range(args.epochs):
         rng.shuffle(files)
-        for path in files:
-            batch = read_capture(path, model.config)
-            eligible = int(batch["loss_mask"][0, : -model.block_size].sum())
-            if not eligible:
-                skipped += 1
-                continue
-            count = min(args.max_anchors, eligible)
-            batch = {k: v.to(args.device) for k, v in batch.items()}
-            if args.device == "cpu":
-                batch["hidden_states"] = batch["hidden_states"].float()
+        for path in workers.shard(files):
+            with workers.checked(f"reading {path}"):
+                batch = read_capture(path, model.config)
+                eligible = int(batch["loss_mask"][0, : -model.block_size].sum())
+                if not eligible:
+                    if workers.size > 1:
+                        raise ValueError("Capture became ineligible after selection")
+                    skipped += 1
+                    continue
+                count = min(args.max_anchors, eligible)
+                batch = {k: v.to(args.device) for k, v in batch.items()}
+                if args.device == "cpu":
+                    batch["hidden_states"] = batch["hidden_states"].float()
             for group, base_lr in zip(optimizer.param_groups, base_rates):
                 group["lr"] = base_lr * _schedule(step, horizon)
             optimizer.zero_grad(set_to_none=True)
-            with torch.autocast(
-                args.device, dtype=torch.bfloat16, enabled=args.device == "cuda"
-            ):
-                _, loss, metrics = model(
-                    **batch, max_anchors=count, ce_rows=args.ce_rows
-                )
-            if not metrics["full_acc_total"].item():
-                raise ValueError(
-                    f"{path}: no supervised slots following sampled anchors"
-                )
-            if not torch.isfinite(loss):
-                raise FloatingPointError(f"Non-finite loss at step {step}")
+            with workers.checked(f"forward on {path}"):
+                with torch.autocast(
+                    args.device, dtype=torch.bfloat16, enabled=args.device == "cuda"
+                ):
+                    _, loss, metrics = forward(
+                        **batch, max_anchors=count, ce_rows=args.ce_rows
+                    )
+                if not metrics["full_acc_total"].item():
+                    raise ValueError(
+                        f"{path}: no supervised slots following sampled anchors"
+                    )
+                if not torch.isfinite(loss):
+                    raise FloatingPointError(f"Non-finite loss at step {step}")
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(
-                model.parameters(), 1.0, error_if_nonfinite=True
-            )
-            optimizer.step()
+            with workers.checked("optimizer step"):
+                torch.nn.utils.clip_grad_norm_(
+                    model.parameters(), 1.0, error_if_nonfinite=True
+                )
+                optimizer.step()
             step += 1
             if step == 1 or step % args.log_every == 0:
-                print(
-                    json.dumps(
-                        {
-                            "epoch": epoch + 1,
-                            "step": step,
-                            "loss": loss.item(),
-                            "anchors": count,
-                            "lr": optimizer.param_groups[0]["lr"],
-                        }
-                    ),
-                    flush=True,
-                )
+                record = {
+                    "epoch": epoch + 1,
+                    "step": step,
+                    **workers.metrics(loss, count, metrics),
+                    "lr": optimizer.param_groups[0]["lr"],
+                }
+                if workers.rank == 0:
+                    print(json.dumps(record), flush=True)
             if step == horizon:
                 break
         if step == horizon:
@@ -193,12 +213,22 @@ def train(args: argparse.Namespace) -> None:
         raise ValueError(
             "No eligible anchors: a supervised position must precede the last block_size tokens"
         )
-    model.save_draft(args.output)
-    print(
-        json.dumps(
-            {"steps": step, "skipped_documents": skipped, "output": str(args.output)}
+    summary = {"steps": step, "skipped_documents": skipped, "output": str(args.output)}
+    if workers.size == 1:
+        model.save_draft(args.output)
+    else:
+        summary.update(
+            world_size=workers.size,
+            documents_trained=step * workers.size,
+            dropped_per_epoch=len(files) % workers.size,
         )
-    )
+        with workers.checked("checkpoint"):
+            if workers.rank == 0:
+                # Publish the ordinary unwrapped draft only after both files exist.
+                with fresh_output(args.output) as staged:
+                    model.save_draft(staged)
+    if workers.rank == 0:
+        print(json.dumps(summary), flush=True)
 
 
 def _positive(value: str) -> int:
@@ -211,7 +241,14 @@ def _positive(value: str) -> int:
 def main(
     argv: Sequence[str] | None = None, *, default_arms: Path | None = None
 ) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "For single-node DDP, launch with torchrun --standalone "
+            "--nproc-per-node=N. Each update uses N documents; incomplete "
+            "groups are dropped. See docs/distributed.md."
+        ),
+    )
     parser.add_argument(
         "--model", type=Path, required=True, help="Local Qwen3.5 directory"
     )

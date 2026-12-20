@@ -86,6 +86,8 @@ python -m linear_spec.runtime.serve --method stock-dflash --target "$MODEL" --dr
 
 ## 3. Measure served acceptance and speed
 
+Start with a [workload builder](workloads.md) for local text, exact-length synthetic retrieval or page images. For a two-GPU experiment, the [paired client and report](paired_runs.md) measure the same requests on two loopback servers and compare repeated runs. The single-server command below also works with your own prompts.
+
 Use a local JSONL file containing one prompt per line. Each row takes a unique `id` and **one** of `text` (already rendered), `input_ids` (prompt only), or `conversations` in the [prompt preparation](data.md) format. Supply `--tokenizer "$MODEL"` for conversations; `--thinking` enables thinking in the template. A row's optional `max_new` can lower the command-line limit. Do not feed sequences with generated answers or loss masks to the benchmark.
 
 ```bash
