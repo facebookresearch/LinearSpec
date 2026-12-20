@@ -1,0 +1,111 @@
+# Local inference and evaluation
+
+**The fused LinearSpec worker targets one full NVIDIA A100 (SM80, 108 SMs; 80 GB in the paper).** Its persistent pointer kernel uses one resident block per SM and is compiled for `sm_80`. The launcher does not provide an H100, MIG, tensor-parallel or CPU serving path. CPU tests and small offline checks do not launch a server.
+
+Use the [separate environments](setup.md). For serving, the reference stack is Linux, Python 3.12, PyTorch 2.13.0 with CUDA 13.0, Triton 3.7.1, FlashInfer 0.6.18, Transformers 5.12.1, SGLang **0.5.21** and sglang-kernel 0.4.7. You also need a CUDA toolkit with `nvcc`, a compatible C++ compiler, Ninja and writable local build caches. The first launch builds the pointer extension and captures CUDA graphs. Serving reads safetensors directly; **Speculators is only needed for training and offline draft evaluation**, not for SGLang.
+
+This is a code-only release. Supply your own local Qwen3.5 target, tokenizer, trained draft directories and inputs. No checkpoints, token rankings, responses, media or benchmark assets are included. Use trusted local files and put all outputs outside the checkout. Commands below run from the repository root after installation.
+
+## 1. Prepare serving inputs
+
+Use the target that produced your [training checkpoint](training.md). The LinearSpec `tc20` path for 2B continues layers 20–23 and reads KV from 19 and 23. The `tc28` paths for 4B and 9B continue layers 28–31 and read KV from 27 and 31. All use the rank-256 entry projection, three GDN copies, an attention copy and the learned bigram pointer. The 2B kernel uses 16 V heads and grouped copy attention (four lag heads over two KV heads); 4B and 9B use 32 V heads and four KV heads. The 9B vocabulary projection need not be tied to the embedding.
+
+```bash
+export MODEL=/path/to/local/Qwen3.5-4B
+export RUN=/path/to/local/run
+export DRAFT="$RUN/long"                 # trained LinearSpec draft
+export DFLASH="$RUN/dflash"             # separately trained DFlash baseline
+export RANK="$RUN/token-rank.safetensors"
+export STUB="$RUN/dflash-serve"
+
+python -m linear_spec.runtime.prepare rank \
+  --target "$MODEL" --captures "$RUN/captures" --out "$RANK"
+python -m linear_spec.runtime.prepare baseline \
+  --target "$MODEL" --checkpoint "$DFLASH" --out "$STUB"
+```
+
+- **Rank:** use [training captures](data.md), not evaluation prompts. Supervised token counts determine the ordering, with smaller ids first on ties. You may instead supply a safetensors file with `token_rank`, a 1-D int32 or int64 tensor whose first 65,536 entries are distinct in-vocabulary ids. LinearSpec quantizes those bias rows to FP8 with per-row scales. The base LM head still scores the full vocabulary.
+- **Stub:** SGLang initializes a DFLASH worker and its pools before the overlay replaces the draft step. `--stub` must be a real, compatible local SGLang DFlash checkpoint (16 slots, same target width and vocabulary). Its draft forward is not used for LinearSpec. If you already have one, skip the baseline conversion and set `STUB` to that directory. A config alone is insufficient.
+- **Baseline conversion:** `prepare baseline` copies the local `model.safetensors` unchanged to a new directory and writes an SGLang DFLASH `config.json`. Training captures decoder **inputs**; SGLang names the corresponding layer **outputs**, so the conversion subtracts one from each capture id. For DSpark run the same command with a trained vanilla DSpark checkpoint and a different output directory. Its two `markov.markov_w{1,2}.weight` tables must each be `[vocab_size, 256]`. This is the fused DSpark chain in the DFLASH worker, not SGLang's native DSPARK format.
+- **Storage:** LinearSpec and DSpark drafts require one `model.safetensors` plus `config.json`. The target and standard DFlash loader can use a local safetensors index with its shards. Use the original training directories for offline AL.
+
+## 2. Run a server and generate
+
+In the serving environment, check the local configuration with `--dry-run` first. This does not start SGLang or verify CUDA compatibility. Remove the flag to serve on loopback:
+
+```bash
+python -m linear_spec.runtime.serve --method linearspec --target "$MODEL" \
+  --draft "$DRAFT" --stub "$STUB" --token-rank "$RANK" --port 30000 --dry-run
+
+python -m linear_spec.runtime.serve --method linearspec --target "$MODEL" \
+  --draft "$DRAFT" --stub "$STUB" --token-rank "$RANK" --port 30000
+```
+
+In a second terminal, use a raw text prefix or a prompt already rendered by the target's chat template:
+
+```bash
+python -m linear_spec.eval.benchmark --port 30000 \
+  --prompt 'The first five prime numbers are' --max-new 32
+```
+
+For matched comparisons stop the previous server, then launch **one** of these methods with the same target and serving settings:
+
+```bash
+python -m linear_spec.runtime.serve --method plain --target "$MODEL"
+python -m linear_spec.runtime.serve --method dflash --target "$MODEL" --draft "$STUB"
+python -m linear_spec.runtime.serve --method dspark --target "$MODEL" --draft "$RUN/dspark-serve"
+python -m linear_spec.runtime.serve --method stock-dflash --target "$MODEL" --draft "$STUB"
+```
+
+`plain` is autoregressive decoding. `dflash` uses fused paged attention and the full greedy head. `dspark` adds a sequential vanilla Markov head, considering the top 256 base logits and the latest 256 context ids per step, deduplicated. `stock-dflash` leaves the draft forward unchanged. The paper's main DSpark comparisons used 2B and 4B. This release focuses on greedy chains: slot zero is the anchor and slots 1–15 are proposals. It does not implement the paper's tree, sampling or specialized batched-draft experiments.
+
+## 3. Measure served acceptance and speed
+
+Use a local JSONL file containing one prompt per line. Each row takes a unique `id` and **one** of `text` (already rendered), `input_ids` (prompt only), or `conversations` in the [prompt preparation](data.md) format. Supply `--tokenizer "$MODEL"` for conversations; `--thinking` enables thinking in the template. A row's optional `max_new` can lower the command-line limit. Do not feed sequences with generated answers or loss masks to the benchmark.
+
+```bash
+python -m linear_spec.eval.benchmark --prompts "$RUN/prompts.jsonl" \
+  --tokenizer "$MODEL" --port 30000 --warmup 1 --max-new 4096 \
+  --out "$RUN/linearspec.jsonl"
+```
+
+The client sends greedy streaming `/generate` requests only to `127.0.0.1`. Warmups repeat the first prompt and are excluded. `--out` is a new per-request metrics file; add `--save-generations` to include text and token ids for local comparison with plain decoding. The printed summary reports ratios of sums, not averages of request-level rates:
+
+| Metric | Calculation |
+| --- | --- |
+| Served AL | All completion tokens, **including** the prefill token, divided by total `spec_verify_ct`. `null` without verification rounds. |
+| `decode_tok_s` | Sum of completion tokens **after** each first token divided by summed first-to-last streamed token times. This is the batch-one decode metric. |
+| `throughput_tok_s` | All completion tokens divided by measured wall time, including prefill, queuing and client overhead. Use this rate for concurrent requests. |
+| `mean_ttft_s` | Mean time from request submission to the first streamed token. |
+
+For concurrency, increase server `--max-running-requests` and client `--concurrency` together. The worker replays a batch-one graph per request; this is **not** the paper's batched concurrency implementation. For repeated, matched batch-one runs, compare equal sets of prompt ids and input lengths. Supply one file per run after each flag; the paired bootstrap resamples whole prompts across runs.
+
+```bash
+python scripts/eval/compare.py --baseline "$RUN/dflash.jsonl" \
+  --candidate "$RUN/linearspec.jsonl" --draws 2000 --seed 0
+```
+
+The paper used four GPU-swapped timing runs, BF16 weights/KV, FP32 recurrent state, FlashInfer, CUDA graphs, a disabled prefix cache and chunked prefill of 8,192 tokens. The short-text defaults are `--context-length 40960 --mem-fraction-static 0.75`. Long text used `135168` and `0.85` (`0.50` for both sides in long-text DSpark comparisons); multimodal used `141312` and `0.60`. Size the pools for your local hardware and keep them matched. A single run with a different prompt distribution or training set does not reproduce the paper's numbers.
+
+For multimodal checkpoints add `--multimodal` to the server. LinearSpec applies the request's M-RoPE offset to draft positions and to the inverse rotation of lift keys, not to KV page indices. A new prefill (zero prefix length) starts with a clean offset even if the request ID is reused. An explicit offset, including zero, replaces the old one. Later prefill chunks and decode steps without fresh metadata keep the request's last offset. DFlash-based drafts use 1-D positions.
+
+For images, supply a nonempty `image_data` list in prompt order alongside `text` or `conversations`, not `input_ids`. After chat-template rendering, the client requires one `<|image_pad|>` token per image, normally written as `<|vision_start|><|image_pad|><|vision_end|>`. Missing or extra placeholders are rejected, including placeholders without `image_data`. Each entry must be a `data:image/png;base64,` or `data:image/jpeg;base64,` URL followed by valid Base64 without whitespace. The client checks the decoded file signature against the declared type before sending; it does not decode pixels or verify the entire file. Prepare images and the chat template locally. The CLI does not ingest videos, extract frames, or reconstruct the long-video benchmark.
+
+## 4. Offline AL on held-out captures
+
+In the **training environment**, create [labeled captures](data.md) on a disjoint evaluation split with the ids for the draft family. Each document must contain `token_ids`, `loss_mask`, `target_ids` and `aux_hidden_states` of shape `[T, L, H]` with `capture_ids` metadata. The evaluator selects layers in the checkpoint's order. For an estimate of greedy decoding, use greedy target responses; teacher forcing on unrelated continuations is a different diagnostic.
+
+```bash
+python -m linear_spec.eval.evaluate --checkpoint "$DRAFT" --verifier "$MODEL" \
+  --data "$RUN/eval-captures" --anchors 64 --out "$RUN/anchors.jsonl"
+```
+
+`--anchors` bounds the number of blocks per forward, not the number evaluated. The evaluator visits every supervised anchor before the last 16 tokens. At slot `j > 0`, it compares the draft with `target_ids[a+j-1]`. The first mismatch or masked slot ends acceptance. `anchors` summarizes all blocks; `greedy.all.al` pools the walk that advances each anchor by `1 + leading matches` (bonus included). This full-logit, teacher-forced estimate is not the served metric: it uses no persistent FP8 subset or DSpark candidate pruning, and ignores prefill and truncated tails. Use `--device cpu` only for tiny test models.
+
+## Implementation and attribution
+
+`linear_spec.runtime.serve` installs process-local import hooks in its launcher and spawned workers. Importing the package does not patch an installation. The drafter reads committed target state, convolution histories and paged KV. The target overwrites the proposed block's temporary KV rows during verification and commits only the accepted prefix and bonus according to SGLang's own protocol.
+
+The target verification, acceptance and state-commit section of `LinearSpecGDNWorker.forward_batch_generation` in [runtime/sglang_gdn.py](../src/linear_spec/runtime/sglang_gdn.py) adapts **SGLang 0.5.21 `sglang/srt/speculative/dflash_worker_v2.py`**. The multimodal position hook in [runtime/multimodal.py](../src/linear_spec/runtime/multimodal.py) adapts `sglang/srt/model_executor/forward_batch_info.py`. These SGLang portions are separately licensed under [Apache-2.0](../licenses/Apache-2.0.txt); see [third-party notices](../THIRD_PARTY_NOTICES.md).
+
+For offline synthetic tests, run `OMP_NUM_THREADS=1 python -m unittest discover -s tests/runtime` in an environment with PyTorch, Triton and safetensors. They check the CPU-side contracts, not CUDA execution or speed.
