@@ -1,0 +1,37 @@
+# Reproducing the method and comparing results
+
+The [paper](https://arxiv.org/abs/2612.02985) reports experiments with trained drafts. This release lets you run the method and measure new results on your own data. It does not include the paper's LinearSpec, DFlash or DSpark checkpoints, the fitted entry projections, or the exact training and evaluation corpora. The CPU example uses a random target and is a functional check, not a model-quality baseline.
+
+## From the paper to the code
+
+| Paper result | What you can run | What the release does not reproduce |
+| --- | --- | --- |
+| Table 2: short and long text | [Train a draft](training.md) and [measure served acceptance and decode speed](inference.md#3-measure-served-acceptance-and-speed) on matching text prompts. Compare against `plain` for autoregressive speedup and `dflash` for the relative gain over DFlash. | The exact prompt mix, trained weights and timing runs. The README's long-text chart includes synthetic retrieval. |
+| Table 2: images and long multimodal inputs | [Capture local image examples](multimodal.md#experimental-capture-an-image-conditioned-response) and benchmark ordered image prompts with `--multimodal`. The [synthetic examples](multimodal.md#generate-synthetic-workloads) can exercise multi-page inputs. | The original document and video suite. Synthetic charts and pages are not substitutes for the reported benchmarks. |
+| Table 3: other drafters | [Train matched baselines](training.md#choose-a-recipe-and-capture-the-right-layers) and [convert them for serving](inference.md#optional-comparisons). Use `dflash` and `dspark` for the fused baselines. `stock-dflash` is a separate control. | The additional drafter variants outside these recipes. DSpark here is our reimplementation. |
+| Tables 4–5: memory and component ablations | Inspect [state reconstruction](../src/linear_spec/target_model/state_recompute.py), [copied layers](../src/linear_spec/models/target_top.py), the [GDN head](../src/linear_spec/speculators_ext/markov.py) and the [bigram pointer](../src/linear_spec/models/pointer.py). | The state interventions, separately trained variants and full multi-seed sweeps. Running a standard recipe does not run these ablations. |
+
+## Which checkpoint to evaluate
+
+For the main comparisons, use the same target revision and training phase for each method. Appendix B describes the paper's schedule. Each phase starts from the **last** checkpoint of the preceding phase, with a fresh optimizer and learning-rate schedule. The checkpoint with the lowest validation loss is not necessarily the one used for the reported results.
+
+| Phase | Schedule in the paper | Local entry point | Evaluation use |
+| --- | --- | --- | --- |
+| Short text | 6 epochs | [Capture training inputs](data.md#capture-training-tensors), [fit the projection](lift.md) for LinearSpec only, then [train](training.md#example-4b-linearspec). | Starting point for long-context training. |
+| Long text | 1 epoch | [Continue training](training.md#continue-training) with `--init-draft` and long-text captures. | Use the final long-text draft for **both short and long text** in Table 2. |
+| Images + text | 3 epochs | Continue from the long-text draft with [image-conditioned captures](multimodal.md) and matching text captures. | Use the final multimodal draft for the **image and long multimodal** results in Table 2. |
+
+The [single-GPU walkthrough](single_gpu.md) stops after a short training check by default. Its `short/` directory is not the final paper draft. The local trainer processes one document per update, so copying the epoch counts alone will not reproduce the paper's batch sizes, step counts or optimization trajectory. Split documents before capture. Fit the projection and build the serving token ranking from training data only.
+
+## What differs from the research setup
+
+- **Model.** The standalone implementation retains the copied GDN and attention layers, the rank-256 entry projection, the sequential Markov head and the pointer. The head exposes a single-step low-rank read for generation. The [recipes](../configs/e3/arms.json) take your local projection through `--lift-init`; a recipe is not a checkpoint.
+- **Data and training.** Local JSONL and safetensors replace the original storage, distributed capture and training jobs. Keep prompt order, splits, supervision and training budgets comparable across methods. Use the [correct capture layers](training.md#choose-a-recipe-and-capture-the-right-layers) for each method.
+- **Serving.** For the closest comparison to the paper, use SGLang 0.5.21 on a full A100 with `--head-backend persistent` for LinearSpec. The launcher creates an initialization-only configuration for SGLang; the real target and LinearSpec draft still need weights. The experimental `torch` head and the [reference decoder](reference.md) are alternatives for compatibility and correctness, not the paths used for the reported speedups.
+
+## How to report a local comparison
+
+1. Record the target revision, draft recipe and phase, data split, seed, device and package versions. Use the [serving settings](inference.md#3-measure-served-acceptance-and-speed) appropriate to the workload. Keep the target, prompts, generation limit and concurrency fixed across methods.
+2. Save a correctness run with `--save-generations` for each method and [compare output IDs and stop reasons](inference.md#check-greedy-parity) against `plain`. A successful speed comparison does not establish output parity.
+3. Measure timed runs separately. Compare matched runs with [compare.py](../scripts/eval/compare.py). Report the baseline and whether synthetic retrieval is included. Relative decode gain is `100 × (candidate tokens/s ÷ baseline tokens/s − 1)`; it excludes prefill. Report end-to-end time separately.
+4. Label [offline acceptance](inference.md#4-offline-al-on-held-out-captures) separately from served acceptance. The offline evaluator conditions on recorded continuations. It does not measure wall time or the cost of verification.

@@ -6,7 +6,9 @@ Haiyu Wang, Sai Qian Zhang, Steven Li · [arXiv:2612.02985](https://arxiv.org/ab
 
 **LinearSpec proposes up to 15 tokens per round without a separate draft key-value (KV) cache.** Only the target vision-language model prefills the prompt. The drafter reads the target's memory instead of processing the same text and images a second time.
 
-**Code only.** No weights, fitted projections or datasets are included. [Try it on CPU](#quick-start) with synthetic inputs, or bring your own local Qwen3.5 target, tokenizer and data.
+**Code and scripts only.** We reviewed the training data terms under our internal release guidelines. The resulting approval covers code and scripts, not the draft checkpoints trained for the paper. We also do not distribute target weights, fitted projections or datasets.
+
+[Try the CPU example](#quick-start) without downloading a model, or [train your own draft](docs/single_gpu.md) with a local Qwen3.5 target and your own data.
 
 ## How it works
 
@@ -26,9 +28,15 @@ The chart shows **long text**, including synthetic retrieval. Excluding that tas
 
 The [paper](https://arxiv.org/abs/2612.02985) compares against retrained DFlash and a DSpark reimplementation on the same training data. It measures greedy decoding at batch size 1 in SGLang 0.5.21 on one A100 80 GB per server. **Decode speed excludes prefill.** Across all 216 long multimodal prompts, 4B decoded 15.4% faster than DFlash, but total request time fell by only 2.0%.
 
+## What you can reproduce
+
+This repository adapts the research implementation for standalone use. You can train a draft, inspect its proposals and compare it with plain decoding, DFlash and our DSpark reimplementation on your own inputs. The single-device trainer and local data pipeline replace the distributed experiment setup. The examples do not recreate the original training runs or the full benchmark suite.
+
+The [paper reproduction guide](docs/reproduction.md) maps Tables 2–5 to the available scripts, explains which training phase to evaluate and distinguishes the original serving path from the portable alternatives.
+
 ## Quick start
 
-Run from the repository root on Linux with Python 3.12. Neither example needs a GPU or a model download.
+Run from the repository root on Linux with Python 3.12. The first two examples need neither a GPU nor a model download.
 
 ### Check the entry projection
 
@@ -53,7 +61,7 @@ The example captures a random target's layer inputs, fits the projection, trains
 
 ### Train on your own data
 
-For a local 2B, 4B or 9B target, use the [single-GPU walkthrough](docs/single_gpu.md). With two disjoint tokenized splits, the following command runs capture, fitting, training, reload and evaluation. It records per-stage time and GPU tensor memory in `report.json`.
+Set `MODEL` to your local target, `INPUT` and `EVAL` to disjoint tokenized JSONL splits, and `RUN` to a new directory. The [single-GPU walkthrough](docs/single_gpu.md) shows the input format. Match `--arm` to your target: `linearspec-2b`, `linearspec-4b` or `linearspec-9b`. This short run records per-stage time and GPU tensor memory in `report.json`.
 
 ```bash
 python examples/train_local.py --model "$MODEL" --arm linearspec-2b \
