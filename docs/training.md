@@ -1,29 +1,35 @@
 # Training on local captures
 
-Install the training dependencies in [setup](setup.md), then run the commands
-below from the repository root. All inputs are local: a dense Qwen3.5 target
-with its tokenizer, `config.json` and safetensors, a directory of training
-captures, and (for a fresh LinearSpec draft) a fitted entry projection. No
-checkpoint, dataset, or fitted initialization ships with this code.
+To try the full training loop without a checkpoint or data, start with the
+[one-command CPU quickstart](quickstart.md). For real data, activate the
+[training environment](setup.md#training-and-capture) and run the commands
+below from the repository root. Supply a local dense Qwen3.5 target with its
+tokenizer, `config.json` and safetensors. No checkpoint, dataset or fitted
+projection ships with this code.
 
 ## Choose a recipe and capture the right layers
 
-The keys below refer to [`configs/e3/arms.json`](../configs/e3/arms.json).
-Layer IDs are zero-based **inputs** of decoder layers, before the input norm.
-Use the same target for capture, fitting, training and evaluation. Split the
-documents before capture and use only the training split for fitting.
+Pass either the short name or the original key to `--arm`. Both select the
+same recipe in [`configs/e3/arms.json`](../configs/e3/arms.json). If you
+supply your own `--arms` file, its explicit keys take precedence. An alias
+is available only if the file contains its original key or the alias itself.
 
-| Target | LinearSpec key | Capture IDs |
+| `--arm` | Original key | Capture IDs (`--ids`) |
 | --- | --- | --- |
-| Qwen3.5-2B | `tc20_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256q2_nh` | `19 20 21 22 23` |
-| Qwen3.5-4B | `tc28_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256v3_nh` | `27 28 29 30 31` |
-| Qwen3.5-9B | `tc28_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256q9_nh` | `27 28 29 30 31` |
+| `linearspec-2b` | `tc20_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256q2_nh` | `19 20 21 22 23` |
+| `linearspec-4b` | `tc28_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256v3_nh` | `27 28 29 30 31` |
+| `linearspec-9b` | `tc28_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256q9_nh` | `27 28 29 30 31` |
+| `dflash-2b` | `dflash_zlab_q2` | `2 5 8 11 13 16 19 22` |
+| `dflash-4b` | `dflash_zlab` | `2 6 10 14 18 22 26 30` |
+| `dflash-9b` | `dflash_zlab` | `2 6 10 14 18 22 26 30` |
+| `dspark-2b` | `dspark_zlab_q2` | `2 5 8 11 13 16 19 22` |
+| `dspark-4b` | `dspark_zlab` | `2 6 10 14 18 22 26 30` |
+| `dspark-9b` | `dspark_zlab_q9` | `2 6 10 14 18 22 26 30` |
 
-| Target | DFlash key | DSpark key | Capture IDs |
-| --- | --- | --- | --- |
-| Qwen3.5-2B | `dflash_zlab_q2` | `dspark_zlab_q2` | `2 5 8 11 13 16 19 22` |
-| Qwen3.5-4B | `dflash_zlab` | `dspark_zlab` | `2 6 10 14 18 22 26 30` |
-| Qwen3.5-9B | `dflash_zlab` | `dspark_zlab_q9` | `2 6 10 14 18 22 26 30` |
+Match the suffix to the **target** size. Layer IDs are zero-based **inputs**
+of decoder layers, before the input norm. Use the same target for capture,
+fitting, training and evaluation. Split documents before capture and use only
+the training split for fitting and training.
 
 The 4B and 9B DFlash runs use the same recipe; the verifier supplies the
 hidden and feed-forward widths. The baselines use six DFlash layers with
@@ -34,27 +40,52 @@ one known anchor followed by 15 supervised slots.
 
 ## Example: 4B LinearSpec
 
-Set `MODEL` to the local target directory, `INPUT` to the prepared training
-JSONL and `RUN` to a local workspace. Use new paths for the outputs.
+Use the `MODEL` and `RUN` paths from [data preparation](data.md). `INPUT`
+points to filtered **training** rows with `input_ids` and `loss_mask`, not
+raw prompts. Replace the example paths with your local paths outside the
+checkout. Each command needs a new output path; skip capture if you already
+created `$RUN/captures` for this recipe, and skip fitting if you already
+created `$RUN/lift.pt` for this target and split.
 
 ```bash
+export MODEL=/path/to/local/Qwen3.5-4B
+export RUN=/path/to/local/run
+export INPUT="$RUN/regen.jsonl"
 export PYTHONPATH="$PWD/src"
 export HF_HUB_OFFLINE=1
+
 python -m linear_spec.data.capture --model "$MODEL" --input "$INPUT" \
   --output "$RUN/captures" --ids 27 28 29 30 31 --device cuda
+
 python scripts/fit_lift.py --model "$MODEL" --captures "$RUN/captures" \
   --output "$RUN/lift.pt" --device cuda
+
 python scripts/train/train.py --model "$MODEL" --captures "$RUN/captures" \
-  --arm tc28_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256v3_nh \
-  --lift-init "$RUN/lift.pt" --device cuda --epochs 6 --lr 8.5e-4 \
-  --max-anchors 64 --ce-rows 256 --output "$RUN/short"
+  --arm linearspec-4b --lift-init "$RUN/lift.pt" --device cuda \
+  --epochs 6 --lr 8.5e-4 --max-anchors 64 --ce-rows 256 --output "$RUN/short"
 ```
 
-For a smoke run, add `--max-steps 1` and use a separate output directory.
-For a baseline, recapture using the baseline IDs, change `--arm`, and omit
-both fitting and `--lift-init`. See [entry projection fitting](lift.md) for
-the training-only fit. An explicit `--mask-token-id` overrides tokenizer
-resolution (useful for local synthetic fixtures without a tokenizer).
+For a smoke run, add `--max-steps 1` to the trainer and use a separate output
+directory. The [rank-256 fit](lift.md) still needs at least 257 usable training
+anchors. An explicit `--mask-token-id` overrides tokenizer resolution (useful
+for local synthetic fixtures without a tokenizer).
+
+For DFlash or DSpark, **skip fitting** and omit `--lift-init`. The baselines
+can share captures with each other, but not with LinearSpec. For example:
+
+```bash
+python -m linear_spec.data.capture --model "$MODEL" --input "$INPUT" \
+  --output "$RUN/baseline-captures" --ids 2 6 10 14 18 22 26 30 --device cuda
+
+python scripts/train/train.py --model "$MODEL" --captures "$RUN/baseline-captures" \
+  --arm dflash-4b --device cuda --epochs 6 --output "$RUN/dflash"
+```
+
+Use `--arm dspark-4b --output "$RUN/dspark"` for DSpark. For any recipe,
+[offline evaluation](inference.md) needs a separate set of held-out captures
+with the corresponding layer IDs.
+
+## Continue training
 
 To continue with local long-context captures of the **same** layers, pass the
 saved draft instead of `--arm` and `--lift-init`. This starts a fresh optimizer
@@ -78,6 +109,13 @@ and hidden width `H`:
 | `loss_mask` | `[T]` | Binary token mask: 0 for prompt, 1 for completion |
 | `aux_hidden_states` | `[T,L,H]` | Captured residual streams, normally bfloat16 |
 | `target_ids` | `[T]` | Verifier argmax **after** each position, not the next observed token |
+
+For [image-conditioned training](multimodal.md), keep the full `mrope_positions`
+`[3,T]` from the vision-language target. Pass the resulting directory as
+`--captures`, with `--init-draft` pointing to your corresponding text draft.
+The LinearSpec attention layer uses these coordinates, while labels and pointer
+lookups use physical token indices. Keep all images in the prompt and supervise
+only the response. Use different documents for training and evaluation.
 
 A supervised anchor at `a` must precede the final 16 tokens. Documents without
 such a position are skipped. Slot `j > 0` uses `loss_mask[a+j]` and the label

@@ -11,6 +11,20 @@ from ..target_model import checkpoint
 from .config_builder import build_config
 from .model import LinearSpecConfig
 
+# These are alternate names, not copies of the recipes. DFlash shares a key
+# across the two 32-layer targets; their widths come from the verifier.
+ARM_ALIASES = {
+    "linearspec-2b": "tc20_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256q2_nh",
+    "linearspec-4b": "tc28_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256v3_nh",
+    "linearspec-9b": "tc28_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256q9_nh",
+    "dflash-2b": "dflash_zlab_q2",
+    "dflash-4b": "dflash_zlab",
+    "dflash-9b": "dflash_zlab",
+    "dspark-2b": "dspark_zlab_q2",
+    "dspark-4b": "dspark_zlab",
+    "dspark-9b": "dspark_zlab_q9",
+}
+
 
 def config_for_arm(
     verifier: str,
@@ -22,6 +36,10 @@ def config_for_arm(
     device: str = "cuda",
 ) -> LinearSpecConfig:
     recipes = json.loads(arms.read_text(encoding="utf-8"))["arms"]
+    for alias, key in ARM_ALIASES.items():
+        if key in recipes:
+            # An explicit key in a custom --arms file always takes precedence.
+            recipes.setdefault(alias, recipes[key])
     if name not in recipes:
         raise ValueError(f"Unknown arm {name!r}; expected one of {', '.join(recipes)}")
     recipe = recipes[name]

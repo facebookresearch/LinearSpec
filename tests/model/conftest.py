@@ -9,15 +9,17 @@ import json
 from unittest.mock import patch
 
 import pytest
-from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
 import torch
 from safetensors.torch import save_file
-from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
-from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5TextModel
 
 
 @pytest.fixture(scope="module")
 def verifier(tmp_path_factory):
+    pytest.importorskip("transformers")
+    from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
+    from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5TextModel
+
     torch.manual_seed(5)
     path = tmp_path_factory.mktemp("verifier")
     config = Qwen3_5TextConfig(

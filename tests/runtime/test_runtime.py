@@ -5,19 +5,23 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace as Namespace
 
 import torch
 from safetensors.torch import save_file
 
+if find_spec("triton") is None:
+    raise unittest.SkipTest("Install the GPU runtime dependencies for Triton tests")
+
+from linear_spec.models.gdn_draft_layer import DraftGDNDecoderLayer, DraftGDNSpec
 from linear_spec.runtime import fast_markov_ptr, fast_markov_smem, sglang_gdn
 from linear_spec.runtime.checkpoints import _config, load_subset
 from linear_spec.runtime.fast_pass import _GDN, pointer_split
 from linear_spec.runtime.prepare import dflash_config
 from linear_spec.runtime.serve import parser, server_config
 from linear_spec.runtime.sglang_dspark_fused import DSparkChain
-from linear_spec.models.gdn_draft_layer import DraftGDNDecoderLayer, DraftGDNSpec
 
 
 class ServingTest(unittest.TestCase):

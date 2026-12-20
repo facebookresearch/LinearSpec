@@ -16,6 +16,7 @@ import torch
 from safetensors import safe_open
 from torch import Tensor
 
+from ..data.positions import read_positions
 from .tau import acceptance, context_bucket, greedy_al, summarize
 
 
@@ -41,6 +42,7 @@ def read_capture(
             file.get_tensor(k)
             for k in ("token_ids", "loss_mask", "target_ids", "aux_hidden_states")
         )
+        coordinates = read_positions(file, mask)
     if tokens.ndim != 1 or tokens.shape != mask.shape or labels.shape != tokens.shape:
         raise ValueError(
             "Expected equal length token_ids, loss_mask and target_ids vectors"
@@ -63,6 +65,7 @@ def read_capture(
         "input_ids": tokens.long()[None].to(device),
         "target_ids": labels.long()[None].to(device),
         "loss_mask": mask.long()[None].to(device),
+        **{name: tensor.to(device) for name, tensor in coordinates.items()},
         "verifier_last_hidden_states": None,
         "document_ids": torch.zeros(1, len(tokens), dtype=torch.long, device=device),
     }

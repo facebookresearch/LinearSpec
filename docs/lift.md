@@ -11,11 +11,11 @@ Use [training captures](data.md) of the short-text **training split**, not a val
 | Qwen3.5-9B | 27, 28, 29, 30, 31 | layer 28 | 32,768 |
 
 ```bash
-python scripts/fit_lift.py --model "$MODEL" --captures "$WORK/captures" \
-    --output "$WORK/lift.pt" --device cuda
+python scripts/fit_lift.py --model "$MODEL" --captures "$RUN/captures" \
+    --output "$RUN/lift.pt" --device cuda
 ```
 
-Pass the resulting file as `--lift-init "$WORK/lift.pt"` for fresh [training](training.md). Use the **same** target revision, capture layer order and block size throughout. The script refuses to overwrite an existing file. Only use initialization files you created or trust. Never include computed parameters in a code-only distribution.
+Pass the resulting file as `--lift-init "$RUN/lift.pt"` for fresh [training](training.md). Use the **same** target revision, capture layer order and block size throughout. The script refuses to overwrite an existing file. Only use initialization files you created or trust. Never include computed parameters in a code-only distribution.
 
 ## What is fitted
 

@@ -1,8 +1,10 @@
 # Local inference and evaluation
 
-**The fused LinearSpec worker targets one full NVIDIA A100 (SM80, 108 SMs; 80 GB in the paper).** Its persistent pointer kernel uses one resident block per SM and is compiled for `sm_80`. The launcher does not provide an H100, MIG, tensor-parallel or CPU serving path. CPU tests and small offline checks do not launch a server.
+**The fused LinearSpec worker requires one full NVIDIA A100 (SM80, 108 SMs; 80 GB in the paper).** Its persistent pointer kernel uses one resident block per SM and is compiled for `sm_80`. A real LinearSpec launch checks the first visible CUDA device before starting SGLang. H100, MIG, tensor-parallel and CPU serving are not supported by this worker.
 
-Use the [separate environments](setup.md). For serving, the reference stack is Linux, Python 3.12, PyTorch 2.13.0 with CUDA 13.0, Triton 3.7.1, FlashInfer 0.6.18, Transformers 5.12.1, SGLang **0.5.21** and sglang-kernel 0.4.7. You also need a CUDA toolkit with `nvcc`, a compatible C++ compiler, Ninja and writable local build caches. The first launch builds the pointer extension and captures CUDA graphs. Serving reads safetensors directly; **Speculators is only needed for training and offline draft evaluation**, not for SGLang.
+For portable text-only generation, run `python -m linear_spec.runtime.reference` in the **training environment**; see the [reference CLI](reference.md). It does not need a token ranking, stub or server. It is a separate command, not an automatic fallback from `runtime.serve` or a substitute for fused throughput measurements. The configuration checks below work without a GPU.
+
+Use the [separate environments](setup.md). For serving, the reference stack is Linux, Python 3.12, PyTorch 2.13.0 with CUDA 13.0, Triton 3.7.1, FlashInfer 0.6.18, Transformers 5.12.1, SGLang **0.5.21** and sglang-kernel 0.4.7. You also need a CUDA toolkit with `nvcc`, a compatible C++ compiler, Ninja and writable local build caches. The first launch builds the pointer extension and captures CUDA graphs. Serving reads safetensors directly. **Speculators is not needed for SGLang**; use it in the training environment for training, reference generation and offline draft evaluation.
 
 This is a code-only release. Supply your own local Qwen3.5 target, tokenizer, trained draft directories and inputs. No checkpoints, token rankings, responses, media or benchmark assets are included. Use trusted local files and put all outputs outside the checkout. Commands below run from the repository root after installation.
 
@@ -14,31 +16,36 @@ Use the target that produced your [training checkpoint](training.md). The Linear
 export MODEL=/path/to/local/Qwen3.5-4B
 export RUN=/path/to/local/run
 export DRAFT="$RUN/long"                 # trained LinearSpec draft
-export DFLASH="$RUN/dflash"             # separately trained DFlash baseline
-export RANK="$RUN/token-rank.safetensors"
-export STUB="$RUN/dflash-serve"
+export TOKEN_RANK="$RUN/token-rank.safetensors"
 
 python -m linear_spec.runtime.prepare rank \
-  --target "$MODEL" --captures "$RUN/captures" --out "$RANK"
-python -m linear_spec.runtime.prepare baseline \
-  --target "$MODEL" --checkpoint "$DFLASH" --out "$STUB"
+  --target "$MODEL" --captures "$RUN/captures" --out "$TOKEN_RANK"
 ```
 
 - **Rank:** use [training captures](data.md), not evaluation prompts. Supervised token counts determine the ordering, with smaller ids first on ties. You may instead supply a safetensors file with `token_rank`, a 1-D int32 or int64 tensor whose first 65,536 entries are distinct in-vocabulary ids. LinearSpec quantizes those bias rows to FP8 with per-row scales. The base LM head still scores the full vocabulary.
-- **Stub:** SGLang initializes a DFLASH worker and its pools before the overlay replaces the draft step. `--stub` must be a real, compatible local SGLang DFlash checkpoint (16 slots, same target width and vocabulary). Its draft forward is not used for LinearSpec. If you already have one, skip the baseline conversion and set `STUB` to that directory. A config alone is insufficient.
-- **Baseline conversion:** `prepare baseline` copies the local `model.safetensors` unchanged to a new directory and writes an SGLang DFLASH `config.json`. Training captures decoder **inputs**; SGLang names the corresponding layer **outputs**, so the conversion subtracts one from each capture id. For DSpark run the same command with a trained vanilla DSpark checkpoint and a different output directory. Its two `markov.markov_w{1,2}.weight` tables must each be `[vocab_size, 256]`. This is the fused DSpark chain in the DFLASH worker, not SGLang's native DSPARK format.
 - **Storage:** LinearSpec and DSpark drafts require one `model.safetensors` plus `config.json`. The target and standard DFlash loader can use a local safetensors index with its shards. Use the original training directories for offline AL.
+
+**LinearSpec needs no trained DFlash checkpoint.** SGLang initializes a DFLASH runner and its pools even though the overlay uses the trained LinearSpec draft for proposals. By default the launcher creates a temporary, one-layer DFLASH config and passes `--speculative-draft-load-format dummy` to SGLang 0.5.21. Only the unused runner gets random weights. The target and `--draft` still use your real local weights. The config stays available to spawned workers until the server exits.
+
+To inspect or reuse that config, write it to a **new** directory and add `--stub "$STUB"` to the LinearSpec commands below:
+
+```bash
+export STUB="$RUN/linearspec-stub"
+python -m linear_spec.runtime.prepare stub --target "$MODEL" --out "$STUB"
+```
+
+Keep this directory unchanged: it contains only `config.json`, not a trained model. The launcher checks it against the target and rejects it as a baseline. `--stub` also accepts a compatible local SGLang DFlash checkpoint (16 slots, matching target width, vocabulary and depth); that path uses the ordinary weight loader. LinearSpec rejects a stub containing `mask_embedding.pt` because the baseline loader could otherwise change the target's embedding table.
 
 ## 2. Run a server and generate
 
-In the serving environment, check the local configuration with `--dry-run` first. This does not start SGLang or verify CUDA compatibility. Remove the flag to serve on loopback:
+In the serving environment, check the local configuration with `--dry-run` first. This does not start SGLang, check CUDA or write a stub. The printed `<temporary-stub>` stands for the directory created at launch. Remove the flag to serve on loopback:
 
 ```bash
 python -m linear_spec.runtime.serve --method linearspec --target "$MODEL" \
-  --draft "$DRAFT" --stub "$STUB" --token-rank "$RANK" --port 30000 --dry-run
+  --draft "$DRAFT" --token-rank "$TOKEN_RANK" --port 30000 --dry-run
 
 python -m linear_spec.runtime.serve --method linearspec --target "$MODEL" \
-  --draft "$DRAFT" --stub "$STUB" --token-rank "$RANK" --port 30000
+  --draft "$DRAFT" --token-rank "$TOKEN_RANK" --port 30000
 ```
 
 In a second terminal, use a raw text prefix or a prompt already rendered by the target's chat template:
@@ -48,13 +55,26 @@ python -m linear_spec.eval.benchmark --port 30000 \
   --prompt 'The first five prime numbers are' --max-new 32
 ```
 
+### Optional comparisons
+
+Only the DFlash and DSpark baselines need separately trained checkpoints. Convert the ones you intend to run:
+
+```bash
+python -m linear_spec.runtime.prepare baseline \
+  --target "$MODEL" --checkpoint "$RUN/dflash" --out "$RUN/dflash-serve"
+python -m linear_spec.runtime.prepare baseline \
+  --target "$MODEL" --checkpoint "$RUN/dspark" --out "$RUN/dspark-serve"
+```
+
+`prepare baseline` copies `model.safetensors` unchanged to a new directory and writes an SGLang DFLASH `config.json`. Training captures decoder **inputs**; SGLang names the corresponding layer **outputs**, so the conversion subtracts one from each capture id. Use a vanilla DSpark checkpoint with two `markov.markov_w{1,2}.weight` tables of shape `[vocab_size, 256]`. This is the fused DSpark chain in the DFLASH worker, not SGLang's native DSPARK format.
+
 For matched comparisons stop the previous server, then launch **one** of these methods with the same target and serving settings:
 
 ```bash
 python -m linear_spec.runtime.serve --method plain --target "$MODEL"
-python -m linear_spec.runtime.serve --method dflash --target "$MODEL" --draft "$STUB"
+python -m linear_spec.runtime.serve --method dflash --target "$MODEL" --draft "$RUN/dflash-serve"
 python -m linear_spec.runtime.serve --method dspark --target "$MODEL" --draft "$RUN/dspark-serve"
-python -m linear_spec.runtime.serve --method stock-dflash --target "$MODEL" --draft "$STUB"
+python -m linear_spec.runtime.serve --method stock-dflash --target "$MODEL" --draft "$RUN/dflash-serve"
 ```
 
 `plain` is autoregressive decoding. `dflash` uses fused paged attention and the full greedy head. `dspark` adds a sequential vanilla Markov head, considering the top 256 base logits and the latest 256 context ids per step, deduplicated. `stock-dflash` leaves the draft forward unchanged. The paper's main DSpark comparisons used 2B and 4B. This release focuses on greedy chains: slot zero is the anchor and slots 1–15 are proposals. It does not implement the paper's tree, sampling or specialized batched-draft experiments.

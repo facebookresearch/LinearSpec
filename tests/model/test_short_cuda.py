@@ -3,10 +3,15 @@
 """Short batches can be smaller than one FlexAttention tile on SM80."""
 
 import copy
+from importlib.util import find_spec
 from unittest.mock import patch
 
 import pytest
 import torch
+
+if find_spec("transformers") is None:
+    pytest.skip("Requires Transformers", allow_module_level=True)
+
 from transformers import Qwen3_5TextConfig
 
 from linear_spec.models import target_top

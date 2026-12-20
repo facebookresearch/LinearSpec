@@ -9,6 +9,11 @@ dist/
 .env
 .DS_Store
 
+# Local editor and assistant settings
+.claude/
+.vscode/
+.idea/
+
 # Local inputs, fitted parameters, captures and experiment results
 *.pt
 *.pth

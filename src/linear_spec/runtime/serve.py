@@ -9,11 +9,14 @@ import json
 import os
 import runpy
 import sys
+from contextlib import ExitStack
 from importlib.metadata import version
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
 
 from . import overlay
-from .prepare import read_config
+from .prepare import STUB_MARKER, prepare_stub, stub_config, validate_target
 
 
 def parser() -> argparse.ArgumentParser:
@@ -34,7 +37,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--stub",
         type=Path,
-        help="LinearSpec only: local DFLASH checkpoint for worker initialization",
+        help="LinearSpec only: prepared stub or compatible DFLASH checkpoint "
+        "(default: create a temporary initialization stub)",
     )
     p.add_argument(
         "--token-rank",
@@ -58,10 +62,35 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-def _model(path: Path | None, flag: str, *, single: bool = False) -> Path:
+def _model(
+    path: Path | None,
+    flag: str,
+    *,
+    single: bool = False,
+    stub_target: dict[str, Any] | None = None,
+) -> tuple[Path, dict[str, Any]]:
     if path is None or not (path / "config.json").is_file():
         raise ValueError(
             f"{flag} must name a local model directory containing config.json"
+        )
+    raw = json.loads((path / "config.json").read_text())
+    cfg = raw.get("text_config", raw)
+    if STUB_MARKER in raw or STUB_MARKER in cfg:
+        if stub_target is None:
+            raise ValueError("A LinearSpec initialization stub is only valid as --stub")
+        # Reject modified configs and sidecars (e.g. SGLang's mask_embedding.pt,
+        # which would overwrite a row of the target's embedding table).
+        if raw != stub_config(stub_target) or set(path.iterdir()) != {
+            path / "config.json"
+        }:
+            raise ValueError(
+                "Invalid --stub for this target; rerun runtime.prepare stub"
+            )
+        return path.resolve(), cfg
+    if stub_target is not None and (path / "mask_embedding.pt").exists():
+        raise ValueError(
+            "Remove --stub or choose one without mask_embedding.pt: SGLang would "
+            "overwrite a target embedding row even for an unused DFLASH runner"
         )
     if not (path / "model.safetensors").is_file():
         if single:
@@ -74,7 +103,7 @@ def _model(path: Path | None, flag: str, *, single: bool = False) -> Path:
         shards = set(json.loads(index.read_text())["weight_map"].values())
         if not shards or not all((path / name).is_file() for name in shards):
             raise ValueError(f"{flag} has an incomplete safetensors index")
-    return path.resolve()
+    return path.resolve(), cfg
 
 
 def _check_dspark(draft: Path, vocab: int) -> None:
@@ -96,13 +125,8 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
         raise ValueError(
             "Require 0 < memory fraction < 1 and a positive number of requests"
         )
-    target_path = _model(args.target, "--target")
-    target = read_config(target_path)
-    if target.get("model_type") != "qwen3_5_text" or (
-        target["hidden_size"],
-        target["num_hidden_layers"],
-    ) not in {(2048, 24), (2560, 32), (4096, 32)}:
-        raise ValueError("Expected a dense Qwen3.5 2B, 4B or 9B target")
+    target_path, target = _model(args.target, "--target")
+    validate_target(target)
     method = args.method
     env = {
         "HF_HUB_OFFLINE": "1",
@@ -140,11 +164,12 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
         if args.draft:
             raise ValueError("Plain decoding takes no draft")
         return argv, env
-    draft = _model(args.draft, "--draft", single=method in ("linearspec", "dspark"))
+    draft, cfg = _model(
+        args.draft, "--draft", single=method in ("linearspec", "dspark")
+    )
     if method == "linearspec":
         if not args.token_rank or not args.token_rank.is_file():
             raise ValueError("--token-rank must be a local safetensors file")
-        cfg = read_config(draft)
         if cfg.get("top_layers") != list(
             range(target["num_hidden_layers"] - 4, target["num_hidden_layers"])
         ) or not cfg.get("markov_pointer"):
@@ -154,31 +179,43 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
         from .checkpoints import load_subset
 
         load_subset(str(args.token_rank), target["vocab_size"])
-        if (
-            cfg.get("transformer_layer_config", {}).get("hidden_size")
-            != target["hidden_size"]
-        ):
+        layer = cfg.get("transformer_layer_config", {})
+        if layer.get("hidden_size") != target["hidden_size"]:
             raise ValueError("LinearSpec and target hidden widths differ")
+        if layer.get("vocab_size", target["vocab_size"]) != target["vocab_size"]:
+            raise ValueError("LinearSpec and target vocabularies differ")
+        if cfg.get("block_size", 16) != 16:
+            raise ValueError("LinearSpec requires block_size=16")
         env.update(
             LINEAR_SPEC_GDN_CKPT=str(draft),
             LINEAR_SPEC_TOKEN_RANK=str(args.token_rank.resolve()),
         )
-        draft = _model(args.stub, "--stub")
+        if args.stub is None:
+            # Planning only: main materializes the directory for a real launch.
+            draft, cfg = Path("<temporary-stub>"), stub_config(target)
+        else:
+            draft, cfg = _model(args.stub, "--stub", stub_target=target)
+        if STUB_MARKER in cfg:
+            argv += ["--speculative-draft-load-format", "dummy"]
     elif method == "dspark":
         _check_dspark(draft, target["vocab_size"])
         env["LINEAR_SPEC_DSPARK_CKPT"] = str(draft)
-    cfg = read_config(draft)
-    if cfg.get("dflash_config", {}).get("block_size") != 16 or any(
+    dflash = cfg.get("dflash_config", {})
+    if dflash.get("block_size") != 16 or any(
         cfg.get(k) != target[k] for k in ("hidden_size", "vocab_size")
     ):
         raise ValueError(
-            "Expected a matching SGLang DFLASH directory with block_size=16; run runtime.prepare baseline first"
+            "Expected a matching SGLang DFLASH directory with block_size=16, "
+            "target hidden_size and vocab_size"
         )
-    if (
-        cfg.get("num_target_layers", target["num_hidden_layers"])
-        != target["num_hidden_layers"]
-    ):
+    depth = target["num_hidden_layers"]
+    if any(c.get("num_target_layers", depth) != depth for c in (cfg, dflash)):
         raise ValueError("Wrong target depth in DFLASH config")
+    mask = dflash.get("mask_token_id", cfg.get("mask_token_id"))
+    if mask is not None and (
+        type(mask) is not int or not 0 <= mask < target["vocab_size"]
+    ):
+        raise ValueError("DFLASH mask_token_id must be in the target vocabulary")
     argv += [
         "--speculative-algorithm",
         "DFLASH",
@@ -190,24 +227,45 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
     return argv, env
 
 
+def _check_fused_device() -> None:
+    import torch
+
+    if torch.cuda.is_available():
+        props = torch.cuda.get_device_properties(0)
+        if (props.major, props.minor, props.multi_processor_count) == (8, 0, 108):
+            return
+    raise ValueError(
+        "Fused LinearSpec requires a full NVIDIA A100 (SM80, 108 SMs) as CUDA device 0; "
+        "use --dry-run for configuration checks or see docs/reference.md for text generation"
+    )
+
+
 def main() -> None:
     p = parser()
     args = p.parse_args()
-    try:
-        argv, env = server_config(args)
-    except (ValueError, OSError, KeyError) as exc:
-        p.error(str(exc))
-    if args.dry_run:
-        print(json.dumps({"args": argv, "environment": env}, indent=2))
-        return
-    if version("sglang").split("+")[0] != "0.5.21":
-        p.error("The worker overlay requires sglang==0.5.21")
-    os.environ.update(env)
-    overlay.install()
-    # Retain the launch script as the multiprocessing entry point. Spawned
-    # workers must install the same hooks before importing SGLang classes.
-    sys.argv = ["sglang.launch_server", *argv]
-    runpy.run_module("sglang.launch_server", run_name="__main__")
+    # Spawned workers can open the config throughout the lifetime of the server.
+    with ExitStack() as stack:
+        try:
+            if not args.dry_run and args.method == "linearspec" and args.stub is None:
+                tmp = stack.enter_context(TemporaryDirectory(prefix="linear-spec-"))
+                args.stub = Path(tmp) / "stub"
+                prepare_stub(args.target, args.stub)
+            argv, env = server_config(args)
+            if args.dry_run:
+                print(json.dumps({"args": argv, "environment": env}, indent=2))
+                return
+            if args.method == "linearspec":
+                _check_fused_device()
+        except (ValueError, OSError, KeyError) as exc:
+            p.error(str(exc))
+        if version("sglang").split("+")[0] != "0.5.21":
+            p.error("The worker overlay requires sglang==0.5.21")
+        os.environ.update(env)
+        overlay.install()
+        # Retain the launch script as the multiprocessing entry point. Spawned
+        # workers must install the same hooks before importing SGLang classes.
+        sys.argv = ["sglang.launch_server", *argv]
+        runpy.run_module("sglang.launch_server", run_name="__main__")
 
 
 if __name__ == "__mp_main__":

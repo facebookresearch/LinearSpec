@@ -1,0 +1,45 @@
+# One LinearSpec decoding round
+
+[Overview](../README.md#how-it-works) · [Paper](https://arxiv.org/abs/2612.02985) · [Model implementation](../src/linear_spec/speculators_ext/model.py)
+
+Suppose the target has processed positions through `a − 1` and chosen the token at `a`. We know this **anchor** token, but not its hidden states. We also do not know the next 15 tokens. LinearSpec estimates a whole block of hidden states first, then proposes tokens in order. The distinction matters: it runs the four large draft layers **once per block**, not once per proposal.
+
+## Where the block starts
+
+The draft layers start as copies of the target's top four layers. They need both an input for each slot and a memory of everything before the anchor. Those come from different places.
+
+| Target | KV rows used by the entry projection | GDN layers continued from target state | Attention layer reading the prefix |
+| --- | --- | --- | --- |
+| Qwen3.5-2B | 19, 23 | 20, 21, 22 | 23 |
+| Qwen3.5-4B / 9B | 27, 31 | 28, 29, 30 | 31 |
+
+Layer numbers are zero-based. For example, the 4B recipe captures **five** layer inputs even though it copies **four** layers: layer 27 provides extra features for the projection. The [recipe file](../configs/e3/arms.json) calls these lists `capture_ids`, `top_lift_kv`, `top_lift_conv` and `top_layers`.
+
+**Slot inputs.** Concatenate the anchor embedding, the previous position's keys (before rotary embedding) and values from both attention layers, and the latest row of each GDN convolution history. Standardize these features and encode them once into 256 dimensions. Each of the 16 slots has its own decoder and bias. For 4B, slot `j` estimates the input to layer 28 at position `a + j`. [Fit the projection](lift.md) on training captures before fine-tuning it with the draft.
+
+**Prefix memory.** Each [Gated DeltaNet layer](../src/linear_spec/models/target_top.py) advances a scratch copy of its corresponding recurrent state and convolution history. The attention layer reads the target's final attention KV cache and attends causally within the new block. Its key and value path stays frozen so the block and prefix use the same representation. During local training the model reconstructs prefix memory from captures; during serving the [worker](../src/linear_spec/runtime/sglang_gdn.py) reads the target's live memory.
+
+## How the next proposal depends on earlier ones
+
+The four layers cannot see which tokens the drafter will actually choose. A [sequential GDN head](../src/linear_spec/speculators_ext/markov.py) starts from the last inherited GDN layer's target state. At each slot it combines the slot's hidden state with the preceding token, starting with the anchor, and adjusts the vocabulary logits.
+
+Two lookups help with repeated spans such as names and table entries:
+
+- **Successor read (attention):** Four heads match the anchor query to cached keys, keeping eight matches per head. For a match at `p`, slot `j` reads the value at `p + j` only if it is still before the anchor. This retrieves what followed a similar position.
+- **[Bigram pointer](../src/linear_spec/models/pointer.py) (token IDs):** Find the most recent earlier occurrence of the last two tokens and suggest the token that followed them. A learned gate controls its influence. The pointer proposes text tokens; image information reaches the draft through attention and GDN states.
+
+## Worked example: where acceptance stops
+
+Treat each letter as one token. The vertical bar separates the processed prefix from the anchor. Assume the displayed `A B` is the most recent earlier match.
+
+```text
+Processed prefix         | Anchor   Slot 1   Slot 2   Slot 3
+... A B C D F ... A      |   B
+Draft                    |            C        D        F
+Target's greedy choice   |            C        D        E
+                                      yes      yes      stop
+```
+
+At slot 1, the pointer can suggest `C` from the earlier `A B C`. At slot 2, it can use the proposed `C` to look up `B C`. The target accepts `C D` but chooses `E` instead of `F`. The rest of the draft is discarded, even if a later token happened to match. `E` becomes the next anchor.
+
+The [offline acceptance calculation](../src/linear_spec/eval/tau.py) counts `1 + leading matches`, so this round scores **3**, not 2 or 16. The extra token comes from the target. Offline evaluation uses recorded continuations, whereas serving feeds the head its own proposals and pays for drafting and verification. To measure the effect on tokens per second, follow the [inference guide](inference.md).

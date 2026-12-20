@@ -1,6 +1,6 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 
-"""Prepare local token ranks or repackage a trained baseline for SGLang."""
+"""Prepare token ranks, a LinearSpec initialization stub or a trained baseline."""
 
 from __future__ import annotations
 
@@ -10,14 +10,67 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+STUB_MARKER = "linear_spec_stub"
+
 
 def read_config(directory: Path) -> dict[str, Any]:
     raw = json.loads((directory / "config.json").read_text())
     return raw.get("text_config", raw)
 
 
+def validate_target(target: dict[str, Any]) -> None:
+    width = target.get("hidden_size")
+    depth = target.get("num_hidden_layers")
+    vocab = target.get("vocab_size")
+    if (
+        target.get("model_type") != "qwen3_5_text"
+        or any(type(n) is not int for n in (width, depth, vocab))
+        or (width, depth) not in {(2048, 24), (2560, 32), (4096, 32)}
+        or vocab <= 0
+    ):
+        raise ValueError(
+            "Expected a dense Qwen3.5 2B, 4B or 9B target with a vocabulary"
+        )
+
+
+def stub_config(target: dict[str, Any]) -> dict[str, Any]:
+    """Describe the unused DFLASH runner for SGLang's draft-only dummy loader."""
+    validate_target(target)
+    depth = target["num_hidden_layers"]
+    return {
+        STUB_MARKER: "dflash-dummy-v1",
+        "architectures": ["DFlashDraftModel"],
+        "model_type": "qwen3",
+        "dtype": "bfloat16",
+        "hidden_size": target["hidden_size"],
+        "vocab_size": target["vocab_size"],
+        "num_target_layers": depth,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 1,
+        "num_key_value_heads": 1,
+        "head_dim": 128,
+        "intermediate_size": 128,
+        "max_position_embeddings": 262144,
+        "dflash_config": {
+            "block_size": 16,
+            "target_layer_ids": [depth // 2],
+            # Supply an in-vocabulary placeholder without adding a tokenizer entry.
+            "mask_token": "<|linear_spec_unused_mask|>",
+            "mask_token_id": 0,
+        },
+    }
+
+
+def prepare_stub(target: Path, output: Path) -> None:
+    config = stub_config(read_config(target))
+    output.mkdir(parents=True, exist_ok=False)
+    (output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+
+
 def dflash_config(cfg: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
     """Translate input-layer capture indices into SGLang's output-layer indices."""
+    if STUB_MARKER in cfg:
+        raise ValueError("A LinearSpec initialization stub is not a trained baseline")
     if cfg.get("top_layers") or cfg.get("markov_head", "none") not in (
         "none",
         "vanilla",
@@ -113,12 +166,17 @@ def main() -> None:
         "baseline", help="Convert DFlash or DSpark to the DFLASH loader format"
     )
     baseline.add_argument("--checkpoint", type=Path, required=True)
-    for sub in (rank, baseline):
+    stub = commands.add_parser(
+        "stub", help="Write an initialization-only LinearSpec config (no weights)"
+    )
+    for sub in (rank, baseline, stub):
         sub.add_argument("--target", type=Path, required=True)
         sub.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "baseline":
         prepare_baseline(args.checkpoint, args.target, args.out)
+    elif args.command == "stub":
+        prepare_stub(args.target, args.out)
     else:
         from safetensors.torch import save
 

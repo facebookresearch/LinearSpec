@@ -9,7 +9,7 @@ fresh output paths. Keep all generated data outside the source tree.
 For the complete short phase with a local GPU, a 4B or 9B target and a
 LinearSpec drafter, the following wrapper runs all four commands below. Its
 third argument must name a new directory. The final output is `captures/`
-inside that directory. Otherwise run only the steps you need.
+inside that directory. It always runs vLLM, so first install `python -m pip install -e '.[regenerate]'` in the [training environment](setup.md#training-and-capture). If you already have target-generated responses, skip the wrapper and run only the steps you need.
 
 ```bash
 bash scripts/data/prepare.sh /path/to/local/qwen-model /path/to/input.jsonl \
@@ -21,10 +21,10 @@ bash scripts/data/prepare.sh /path/to/local/qwen-model /path/to/input.jsonl \
 ```bash
 export PYTHONPATH=src
 export MODEL=/path/to/local/qwen-model
-export WORK=/path/to/local/work
-mkdir -p "$WORK"
-python -m linear_spec.data.prompts --input "$WORK/input.jsonl" \
-  --output "$WORK/prompts.jsonl" --tokenizer "$MODEL" --max-tokens 4096
+export RUN=/path/to/local/run
+mkdir -p "$RUN"
+python -m linear_spec.data.prompts --input "$RUN/input.jsonl" \
+  --output "$RUN/prompts.jsonl" --tokenizer "$MODEL" --max-tokens 4096
 ```
 
 Input is UTF-8 JSON Lines, one object per line. These are synthetic examples
@@ -50,7 +50,7 @@ The selected file has `id` and `conversations` (one `role`/`content` pair).
 
 ```bash
 python -m linear_spec.data.regenerate --model "$MODEL" \
-  --input "$WORK/prompts.jsonl" --output "$WORK/raw.jsonl" \
+  --input "$RUN/prompts.jsonl" --output "$RUN/raw.jsonl" \
   --batch-size 32 --thinking-fraction 0 --seed 0
 ```
 
@@ -88,16 +88,16 @@ tokens** to avoid capturing unusable documents. The filter's default minimum
 is one token for general use.
 
 ```bash
-python -m linear_spec.data.regen_filter --input "$WORK/raw.jsonl" \
-  --output "$WORK/regen.jsonl" --max-total-tokens 8192 --min-generated-tokens 17
+python -m linear_spec.data.regen_filter --input "$RUN/raw.jsonl" \
+  --output "$RUN/regen.jsonl" --max-total-tokens 8192 --min-generated-tokens 17
 ```
 
 For two training phases, replace that command with:
 
 ```bash
-python -m linear_spec.data.regen_filter --input "$WORK/raw.jsonl" \
-  --output "$WORK/regen.jsonl" --split-at 8192 \
-  --long-output "$WORK/regen_long.jsonl" --max-total-tokens 32768 \
+python -m linear_spec.data.regen_filter --input "$RUN/raw.jsonl" \
+  --output "$RUN/regen.jsonl" --split-at 8192 \
+  --long-output "$RUN/regen_long.jsonl" --max-total-tokens 32768 \
   --replay-fraction 0.1 --min-generated-tokens 17
 ```
 
@@ -110,11 +110,11 @@ Capture each nonempty file separately using its phase's length limit.
 
 ```bash
 python -m linear_spec.data.capture --model "$MODEL" \
-  --input "$WORK/regen.jsonl" --output "$WORK/captures" \
+  --input "$RUN/regen.jsonl" --output "$RUN/captures" \
   --ids 27 28 29 30 31 --seq-length 8192 --device cuda
 ```
 
-Use `--captures "$WORK/captures"` for the [LinearSpec projection fit](lift.md)
+Use `--captures "$RUN/captures"` for the [LinearSpec projection fit](lift.md)
 and for [training](training.md). Use the same target and token vocabulary as
 for generation. Set `--ids` to the drafter's ordered list
 of zero-based decoder layer indices. For the dense Qwen3.5 targets:

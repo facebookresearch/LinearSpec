@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
 import torch
 
+if find_spec("speculators") is None:
+    pytest.skip("Requires the training environment", allow_module_level=True)
+
 from linear_spec.speculators_ext.config_builder import build_config
 from linear_spec.speculators_ext.model import LinearSpecDraftModel
+
 
 ARMS = Path(__file__).resolve().parents[2] / "configs/e3/arms.json"
 LINEAR = "tc20_0l_ftk_lr1_lag_mkg_tconv_ptr_r3_ml256q2_nh"

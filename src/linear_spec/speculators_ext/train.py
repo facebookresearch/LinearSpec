@@ -8,15 +8,18 @@ import argparse
 import json
 import math
 import random
-from pathlib import Path
 from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import torch
 from safetensors import safe_open
 from torch import Tensor
 
-from .arms import config_for_arm
-from .model import LinearSpecConfig, LinearSpecDraftModel
+from ..data.positions import read_positions
+
+if TYPE_CHECKING:
+    from .model import LinearSpecConfig, LinearSpecDraftModel
 
 
 def read_capture(path: Path, config: LinearSpecConfig) -> dict[str, Tensor]:
@@ -31,6 +34,7 @@ def read_capture(path: Path, config: LinearSpecConfig) -> dict[str, Tensor]:
         mask = f.get_tensor("loss_mask")
         hidden = f.get_tensor("aux_hidden_states")
         targets = f.get_tensor("target_ids")
+        coordinates = read_positions(f, mask)
     if tokens.ndim != 1 or tokens.shape != mask.shape or tokens.shape != targets.shape:
         raise ValueError(
             f"{path}: expected token_ids, loss_mask and target_ids of shape [T]"
@@ -49,6 +53,7 @@ def read_capture(path: Path, config: LinearSpecConfig) -> dict[str, Tensor]:
     if not ((mask == 0) | (mask == 1)).all():
         raise ValueError(f"{path}: expected a binary loss mask")
     return {
+        **coordinates,
         "hidden_states": hidden.flatten(1)[None],
         "input_ids": tokens.long()[None],
         "document_ids": torch.zeros_like(tokens, dtype=torch.long)[None],
@@ -80,6 +85,16 @@ def _schedule(step: int, total: int) -> float:
 
 
 def _new_model(args: argparse.Namespace) -> LinearSpecDraftModel:
+    # The core installation can inspect CLI options without the training stack.
+    try:
+        from .arms import config_for_arm
+        from .model import LinearSpecConfig, LinearSpecDraftModel
+    except ModuleNotFoundError as exc:
+        raise SystemExit(
+            f"Missing training dependency {exc.name}. See docs/setup.md for the "
+            "training environment and pinned Speculators revision."
+        ) from exc
+
     if args.init_draft is not None:
         if args.lift_init is not None or args.mask_token_id is not None:
             raise ValueError(
@@ -205,7 +220,13 @@ def main(
         "--output", type=Path, required=True, help="New checkpoint directory"
     )
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--arm", help="Recipe key in arms.json")
+    source.add_argument(
+        "--arm",
+        help=(
+            "Recipe alias (linearspec-4b, dflash-4b or dspark-4b; also 2b and 9b) "
+            "or original key in arms.json"
+        ),
+    )
     source.add_argument(
         "--init-draft", type=Path, help="Continue a saved draft with a new optimizer"
     )

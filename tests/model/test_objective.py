@@ -4,11 +4,18 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+
+import pytest
 import torch
 import torch.nn.functional as F
+from torch import nn
+
+if find_spec("speculators") is None:
+    pytest.skip("Requires the training environment", allow_module_level=True)
+
 from speculators.losses import dpace_loss_decay
 from speculators.losses.utils import _LOSS_REDUCTION_EPS
-from torch import nn
 
 from linear_spec.speculators_ext.label_loss import compute_metrics_from_hidden
 from linear_spec.target_model import checkpoint

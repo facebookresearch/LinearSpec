@@ -643,13 +643,23 @@ class LinearSpecDraftModel(DFlashDraftModel):
             raise ValueError(
                 "Need a full block, at least one following token and a positive anchor count"
             )
-        if position_ids is None:
+        if position_ids is not None and position_ids.shape not in (
+            (1, total),
+            (1, 3, total),
+        ):
+            raise ValueError("Expected text [1, T] or multimodal [1, 3, T] positions")
+        # DFlash and DSpark use physical text positions even for image prompts.
+        # LinearSpec rotates the context with all three axes. Answer slots are
+        # text: each starts at the anchor's shared rotary coordinate. Never use
+        # these coordinates to index the stored tokens or target states.
+        if position_ids is None or (not self.top and position_ids.ndim == 3):
             position_ids = torch.arange(total, device=input_ids.device)[None]
         full, sliding, anchors, valid = self._build_attention_mask(
             loss_mask, max_anchors, document_ids, input_ids.device
         )
+        text_axis = position_ids[0, 0] if position_ids.ndim == 3 else position_ids[0]
         block_positions = get_base_indices_for_anchored_blocks(
-            position_ids[0, anchors], self.block_size
+            text_axis[anchors], self.block_size
         )
         indices = get_base_indices_for_anchored_blocks(anchors, self.block_size)
         aligned = (
