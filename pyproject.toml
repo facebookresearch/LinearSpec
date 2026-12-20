@@ -15,7 +15,7 @@ dependencies = ["torch>=2.9", "numpy>=2.0", "safetensors>=0.6.2", "packaging>=23
 [project.optional-dependencies]
 test = ["pytest>=8"]
 vision = ["Pillow>=10.1", "torchvision==0.28.0"]
-# See docs/setup.md for the separate Speculators source installation.
+# See docs/setup.md for the two compatible Speculators/connector pairs.
 train = [
     "torch==2.13.0",
     "transformers==5.16.1",
@@ -25,7 +25,14 @@ train = [
     "triton==3.7.1",
 ]
 regenerate = ["vllm==0.30.0", "transformers==5.16.1"]
-serve = ["sglang==0.5.21", "transformers==5.12.1", "sglang-kernel==0.4.7", "ninja"]
+serve = [
+    "sglang==0.5.21",
+    "transformers==5.12.1",
+    "sglang-kernel==0.4.7",
+    # SGLang 0.5.21 requires this pre-release, not the stable 1.6.0.
+    "cuda-tile==1.6.0rc5",
+    "ninja",
+]
 
 [project.urls]
 Paper = "https://arxiv.org/abs/2612.02985"

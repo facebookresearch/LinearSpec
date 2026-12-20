@@ -57,6 +57,11 @@ class SGLangGDNDrafter:
         from .checkpoints import load_draft, load_subset
 
         self.pk = pk
+        backend = os.environ.get("LINEAR_SPEC_HEAD_BACKEND", "persistent")
+        if backend not in ("persistent", "torch"):
+            raise ValueError("Resolve the head backend with linear_spec.runtime.serve")
+        self.torch_head = backend == "torch"
+        logger.info("LinearSpec pointer head: %s", backend)
         self.model = model = load_draft(ckpt, os.environ["LINEAR_SPEC_TARGET"]).cuda()
         self.fast = LiftPass(model)
         cfg = model.config
@@ -155,18 +160,19 @@ class SGLangGDNDrafter:
             self.ar17 = torch.arange(BLOCK + 1, device=dev)
             layer = int(self.model.config.markov_pointer_layer)
             vbuf = kv_pool.get_value_buffer(layer)
-            from .fast_markov_ptr import FastMarkovSmemPtrLoop
+            buffers = (self.tok_hist, self.ridx, self.t32, r2t, vbuf)
+            if self.torch_head:
+                from .torch_head import TorchPointerLoop
 
-            self.ptr_loop = FastMarkovSmemPtrLoop(
-                self.model.markov,
-                self.subset,
-                self.model.markov.pointer,
-                self.tok_hist,
-                self.ridx,
-                self.t32,
-                r2t,
-                vbuf,
-            )
+                self.ptr_loop = TorchPointerLoop(
+                    self.model.markov, self.subset, *buffers
+                )
+            else:
+                from .fast_markov_ptr import FastMarkovSmemPtrLoop
+
+                self.ptr_loop = FastMarkovSmemPtrLoop(
+                    self.model.markov, self.subset, self.model.markov.pointer, *buffers
+                )
         fast = self.fast
         self.lift_kv = {
             m: (kv_pool.get_key_buffer(m), kv_pool.get_value_buffer(m)) for m in fast.kv
@@ -226,13 +232,19 @@ class SGLangGDNDrafter:
             fast.dev = (self.t32, chunk, nsplit)
             kv = {m: (None, None) for m in self.attn_layers}
             hidden, logits, _ = fast(
-                self.lift_rows(), self.state, self.hist, kv, self.pos
+                self.lift_rows(),
+                self.state,
+                self.hist,
+                kv,
+                self.pos,
+                argmax=not self.torch_head,
             )
-            self.out.copy_(
-                self.ptr_loop(
-                    hidden, logits, self.anchor, self.state[self.markov_layer]
-                )[0]
-            )
+            inputs = (hidden, logits, self.anchor, self.state[self.markov_layer])
+            if self.torch_head:
+                proposals = self.ptr_loop(*inputs, bucket=bucket)
+            else:
+                proposals = self.ptr_loop(*inputs)
+            self.out.copy_(proposals[0])
 
         return fn
 
@@ -401,7 +413,9 @@ def _make_worker_class(base: type) -> type:
                 w.get_exec().graph.cuda_graph_config.decode.backend
                 != w.Backend.DISABLED
             )
-            self._ls.capture(graphs=graphs)
+            # Thousands of small PyTorch ops per bucket would otherwise inflate
+            # the CUDA graph pool. Target verification graphs remain enabled.
+            self._ls.capture(graphs=graphs and not self._ls.torch_head)
 
         def _prefill_mrope_deltas(self, batch: Any) -> None:
             # Extend batches can omit live requests. Update only their own rows,

@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="468" viewBox="0 0 1000 468" role="img" aria-labelledby="title desc">
+  <title id="title">One LinearSpec decoding round with Qwen3.5-4B</title>
+  <desc id="desc">The anchor and recent cache rows initialize 16 slots. Three Gated DeltaNet layers continue copies of the target states. Attention reads the target's final KV cache. A sequential head with a bigram pointer returns up to 15 proposals to the target, which verifies them and chooses the next anchor.</desc>
+  <style>
+    text { font-family: Arial, 'Liberation Sans', sans-serif; }
+    .paper { fill: #fcfcff; }
+    .tint { fill: #edf8f6; }
+    .border { stroke: #ccd9df; }
+    .ink { fill: #17263b; }
+    .detail { fill: #465b70; font-size: 20px; }
+    .target { fill: #076d63; }
+    .glyph { stroke: #087a70; }
+    .draft { fill: #5042b7; }
+    .flow { stroke: #6255c5; }
+    .slots { fill: #e5e4fa; }
+    .contrast { fill: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .paper { fill: #171c2b; }
+      .tint { fill: #102928; }
+      .border { stroke: #394b5e; }
+      .ink { fill: #f0f5fa; }
+      .detail { fill: #bfccda; }
+      .target { fill: #67dfcb; }
+      .glyph { stroke: #67dfcb; }
+      .draft { fill: #bab3ff; }
+      .flow { stroke: #a69cf8; }
+      .slots { fill: #33325a; }
+      .contrast { fill: #111728; }
+    }
+  </style>
+
+  <!-- Memory belongs to the target. Only proposals flow back from the drafter. -->
+  <rect class="paper" x="1" y="1" width="998" height="466" rx="18"/>
+  <path class="tint" d="M19 1 H468 V467 H19 Q1 467 1 449 V19 Q1 1 19 1Z"/>
+  <rect class="border" x="1" y="1" width="998" height="466" rx="18" fill="none" stroke-width="2"/>
+  <path class="border" d="M32 75H436 M516 75H966 M32 178H389 M32 270H389 M32 362H389" fill="none" stroke-width="1.5"/>
+  <g font-size="29" font-weight="700">
+    <text class="target" x="32" y="50">Qwen3.5-4B</text>
+    <text class="draft" x="516" y="50">LinearSpec</text>
+  </g>
+  <g font-size="17" font-weight="700" letter-spacing="2" text-anchor="end">
+    <text class="target" x="436" y="48">TARGET</text>
+    <text class="draft" x="966" y="48">DRAFTER</text>
+  </g>
+
+  <!-- A token, a recurrent update, a KV matrix and a verification check. -->
+  <g class="glyph" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M38 119H68 M38 129H58 M38 139H52"/>
+    <rect x="61" y="132" width="17" height="17" rx="4"/>
+    <path d="M75 222a19 19 0 0 0-35-8l-3 6m0 0 1-12m-1 12 11-3 M37 226a19 19 0 0 0 35 8l3-6m0 0-1 12m1-12-11 3"/>
+    <circle cx="56" cy="224" r="4"/>
+    <rect x="36" y="299" width="40" height="34" rx="5"/>
+    <path d="M36 310H76 M36 322H76 M56 299V333"/>
+    <circle cx="56" cy="408" r="20"/>
+    <path d="m46 408 7 7 13-15"/>
+  </g>
+  <g class="ink" font-size="24" font-weight="700">
+    <text x="99" y="127">Anchor + latest rows</text>
+    <text x="99" y="219">GDN states · 28–30</text>
+    <text x="99" y="311">Attention KV cache</text>
+    <text x="99" y="403">Target verification</text>
+  </g>
+  <g class="detail">
+    <text x="99" y="154">KV: 27, 31 · Conv: 28–30</text>
+    <text x="99" y="246">Recurrent + convolution</text>
+    <text x="99" y="338">Layer 31 · Full prefix</text>
+    <text x="99" y="430">Accept the matching prefix</text>
+  </g>
+
+  <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path class="glyph" d="M410 132H499m-10-8 10 8-10 8 M410 224H499m-10-8 10 8-10 8 M410 316H499m-10-8 10 8-10 8"/>
+    <path class="flow" d="M538 160V196m-7-9 7 9 7-9 M538 252V288m-7-9 7 9 7-9 M538 344V380m-7-9 7 9 7-9 M503 408H414m10-8-10 8 10 8"/>
+  </g>
+  <g class="draft">
+    <circle cx="538" cy="132" r="20"/>
+    <circle cx="538" cy="224" r="20"/>
+    <circle cx="538" cy="316" r="20"/>
+    <circle cx="538" cy="408" r="20"/>
+  </g>
+  <g class="contrast" font-size="22" font-weight="700" text-anchor="middle">
+    <text x="538" y="140">1</text>
+    <text x="538" y="232">2</text>
+    <text x="538" y="324">3</text>
+    <text x="538" y="416">4</text>
+  </g>
+  <g class="ink" font-size="24" font-weight="700">
+    <text x="578" y="123">Rank-256 entry projection</text>
+    <text x="578" y="219">Three Gated DeltaNet layers</text>
+    <text x="578" y="311">Causal attention</text>
+    <text x="578" y="403">Sequential GDN head</text>
+  </g>
+  <g class="detail">
+    <text x="578" y="246">Update scratch copies of the states</text>
+    <text x="578" y="338">Prefix KV reads + successor lookup</text>
+    <text x="578" y="430">Previous token + bigram pointer</text>
+  </g>
+
+  <!-- Slot zero is the known anchor. The remaining fifteen are proposals. -->
+  <rect class="target" x="578" y="136" width="25" height="26" rx="4"/>
+  <path class="slots" d="M609 136h21v26h-21z M633 136h21v26h-21z M657 136h21v26h-21z M681 136h21v26h-21z M705 136h21v26h-21z M729 136h21v26h-21z M753 136h21v26h-21z M777 136h21v26h-21z M801 136h21v26h-21z M825 136h21v26h-21z M849 136h21v26h-21z M873 136h21v26h-21z M897 136h21v26h-21z M921 136h21v26h-21z M945 136h21v26h-21z"/>
+  <g font-size="16" text-anchor="middle" font-weight="700">
+    <text class="contrast" x="590.5" y="155">A</text>
+    <g class="draft">
+      <text x="619.5" y="155">1</text><text x="643.5" y="155">2</text><text x="667.5" y="155">3</text>
+      <text x="691.5" y="155">4</text><text x="715.5" y="155">5</text><text x="739.5" y="155">6</text>
+      <text x="763.5" y="155">7</text><text x="787.5" y="155">8</text><text x="811.5" y="155">9</text>
+      <text x="835.5" y="155">10</text><text x="859.5" y="155">11</text><text x="883.5" y="155">12</text>
+      <text x="907.5" y="155">13</text><text x="931.5" y="155">14</text><text x="955.5" y="155">15</text>
+    </g>
+  </g>
+</svg>

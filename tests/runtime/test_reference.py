@@ -11,13 +11,50 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext, redirect_stdout
 from importlib.util import find_spec
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import torch
 
 from linear_spec.runtime import reference
+
+
+class ReferenceContractTest(unittest.TestCase):
+    def test_auto_requires_native_bf16(self):
+        with (
+            patch.object(torch.cuda, "is_available") as available,
+            patch.object(torch.cuda, "is_bf16_supported") as native,
+        ):
+            self.assertEqual(reference.resolve_device("cpu"), "cpu")
+            available.assert_not_called()
+            available.return_value = False
+            self.assertEqual(reference.resolve_device("auto"), "cpu")
+            native.assert_not_called()
+            available.return_value = True
+            native.return_value = False
+            self.assertEqual(reference.resolve_device("auto"), "cpu")
+            native.assert_called_once_with(including_emulation=False)
+            with self.assertRaisesRegex(ValueError, "BF16"):
+                reference.resolve_device("cuda")
+            native.return_value = True
+            self.assertEqual(reference.resolve_device("auto"), "cuda")
+            self.assertEqual(reference.resolve_device("cuda"), "cuda")
+
+    def test_first_mismatch_reports_ids_and_missing_tails(self):
+        self.assertIsNone(reference._first_mismatch([], []))
+        self.assertIsNone(reference._first_mismatch([5, 0], [5, 0]))
+        for speculative, greedy, actual, expected in (
+            ([5, 0, 3], [5, 2, 4], 0, 2),
+            ([5], [5, 0], None, 0),
+            ([5, 0], [5], 0, None),
+        ):
+            self.assertEqual(
+                reference._first_mismatch(speculative, greedy),
+                {"index": 1, "speculative_id": actual, "greedy_id": expected},
+            )
 
 
 def _make_models(root: Path):
@@ -126,6 +163,7 @@ class ReferenceTest(unittest.TestCase):
         with torch.random.fork_rng(devices=[]), torch.no_grad():
             torch.manual_seed(23)
             cls.target, cls.draft = _make_models(cls.root)
+            reference._prepare_draft(cls.target, cls.draft)
 
     @torch.inference_mode()
     def plain(self, prompt, limit, eos=()):
@@ -178,36 +216,41 @@ class ReferenceTest(unittest.TestCase):
             self.target, prefix[:-1], self.draft.target_layer_ids, 1
         )
         head = self.draft.markov
-        with patch.object(head, "low_rank", wraps=head.low_rank) as reads:
+        with (
+            patch.object(head, "step_low_rank", wraps=head.step_low_rank) as reads,
+            patch.object(
+                head.pointer, "forward", wraps=head.pointer.forward
+            ) as pointers,
+        ):
             path = reference._propose(self.draft, prefix, context, 5, set())
         self.assertEqual(path, [3, 4, 5, 3, 4])
         self.assertEqual(reads.call_count, len(path))
-        for j, call in enumerate(reads.call_args_list, 1):
-            prev = call.args[0][0, 1 : j + 1].tolist()
-            self.assertEqual(prev, [prefix[-1], *path[: j - 1]])
-            pointer = call.kwargs["pointer"]
-            self.assertEqual(pointer.ids[0, j].item(), path[j - 1])
+        self.assertEqual(pointers.call_count, len(path))
+        previous = [call.args[0].item() for call in reads.call_args_list]
+        self.assertEqual(previous, [prefix[-1], *path[:-1]])
+        for j, call in enumerate(pointers.call_args_list, 1):
+            pointer = call.args[-1]
+            self.assertEqual(pointer.ids.item(), path[j - 1])
             # The third successor is the anchor; later ones are draft tokens.
-            self.assertEqual(bool(pointer.values[0, j].abs().sum()), j < 3)
+            self.assertEqual(bool(pointer.values.abs().sum()), j < 3)
 
     @torch.inference_mode()
     def test_slot_logits_match_training_on_completed_path(self):
         from linear_spec.eval.evaluate import fixed_anchors
-        from linear_spec.speculators_ext import label_loss
 
         # Cross a 64-row GDN scan boundary. No continuation is available yet.
         prompt = list(range(6, 26)) * 3 + [3, 4, 5, 3, 4]
         layers = self.draft.target_layer_ids
         anchor, context = reference._target_pass(self.target, prompt, layers, 1)
         scores = []
-        project = label_loss.project_logits
+        score_slot = reference._score_slot
 
         def record(*args):
-            logits = project(*args)
+            logits = score_slot(*args)
             scores.append(logits)
             return logits
 
-        with patch.object(label_loss, "project_logits", record):
+        with patch.object(reference, "_score_slot", record):
             path = reference._propose(self.draft, prompt + anchor, context, 5, set())
 
         # Only now give the training forward the complete path and a suffix.
@@ -251,22 +294,68 @@ class ReferenceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reference.generate(self.target, self.draft, prompt, max_new=limit)
 
+    def test_shared_tables_and_bounded_projections(self):
+        draft = self.draft
+        self.assertIs(
+            draft.embed_tokens.weight, self.target.get_input_embeddings().weight
+        )
+        self.assertIs(
+            draft.verifier_lm_head.weight, self.target.get_output_embeddings().weight
+        )
+        self.assertIs(draft.lm_head.weight, draft.verifier_lm_head.weight)
+        self.assertFalse(draft.config.fla_scan)
+        base = draft.verifier_lm_head
+        bias = draft.markov.bias
+        with (
+            patch.object(base, "forward", wraps=base.forward) as project,
+            patch.object(bias, "forward", wraps=bias.forward) as correct,
+        ):
+            result = reference.generate(self.target, draft, [3, 4, 5, 3, 4], max_new=10)
+        self.assertEqual(
+            [call.args[0].size(1) for call in project.call_args_list], [5, 3]
+        )
+        self.assertEqual(correct.call_count, result.proposed)
+        for call in correct.call_args_list:
+            self.assertEqual(call.args[0].shape, (1, bias.in_features))
+
+    def cli_args(self):
+        return [
+            "--target",
+            str(self.root / "target"),
+            "--draft",
+            str(self.root / "draft"),
+            "--prompt",
+            "3 4 5 3 4",
+            "--max-new",
+            "10",
+        ]
+
+    def test_mismatch_keeps_speculative_ids_and_exits_nonzero(self):
+        # Simulate a target whose single-row decision diverges at completion 1.
+        with (
+            patch.object(reference, "_torch_only", nullcontext),
+            patch.object(reference, "load_target", return_value=self.target),
+            patch.object(reference, "_plain_greedy", return_value=[5, 2]),
+            redirect_stdout(StringIO()) as stdout,
+            self.assertRaises(SystemExit) as failed,
+        ):
+            reference.main([*self.cli_args(), "--device", "cpu", "--check-greedy"])
+        self.assertEqual(failed.exception.code, 1)
+        record = json.loads(stdout.getvalue())
+        self.assertEqual(record["output_ids"], [5, 3, 4] * 3 + [5])
+        self.assertFalse(record["greedy_match"])
+        self.assertEqual(
+            record["first_mismatch"], {"index": 1, "speculative_id": 3, "greedy_id": 2}
+        )
+
     def test_offline_cli(self):
         proc = subprocess.run(
             [
                 sys.executable,
                 "-m",
                 "linear_spec.runtime.reference",
-                "--target",
-                str(self.root / "target"),
-                "--draft",
-                str(self.root / "draft"),
-                "--prompt",
-                "3 4 5 3 4",
-                "--max-new",
-                "10",
-                "--device",
-                "cpu",
+                *self.cli_args(),
+                "--check-greedy",
             ],
             env=dict(
                 os.environ,
@@ -280,6 +369,9 @@ class ReferenceTest(unittest.TestCase):
             timeout=120,
         )
         record = json.loads(proc.stdout)
+        self.assertEqual(record["device"], "cpu")
+        self.assertTrue(record["greedy_match"])
+        self.assertNotIn("first_mismatch", record)
         expected = self.plain([3, 4, 5, 3, 4], 10)
         self.assertEqual(record["output_ids"], expected)
         self.assertEqual(record["text"], " ".join(map(str, expected)))

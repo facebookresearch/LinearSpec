@@ -11,7 +11,8 @@ case "${1:-core}" in
         python -m linear_spec.doctor core
         python -m pytest -q -p no:cacheprovider tests/integration/test_lift.py \
             tests/integration/test_doctor.py tests/data/test_pipeline.py \
-            tests/data/test_capture.py tests/runtime/test_eval.py tests/model/test_pointer.py
+            tests/data/test_capture.py tests/runtime/test_eval.py tests/model/test_pointer.py \
+            tests/runtime/test_parity.py tests/runtime/test_torch_head.py
         ;;
     train)
         python -m linear_spec.doctor train

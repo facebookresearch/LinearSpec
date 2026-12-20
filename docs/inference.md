@@ -1,10 +1,15 @@
 # Local inference and evaluation
 
-**The fused LinearSpec worker requires one full NVIDIA A100 (SM80, 108 SMs; 80 GB in the paper).** Its persistent pointer kernel uses one resident block per SM and is compiled for `sm_80`. A real LinearSpec launch checks the first visible CUDA device before starting SGLang. H100, MIG, tensor-parallel and CPU serving are not supported by this worker.
+**Choose a serving head for one NVIDIA GPU.** The launcher checks the first visible GPU before starting SGLang. `--head-backend auto` is the default. It selects the persistent head on full SM80 (108 SMs), or the experimental PyTorch head on other GPUs with native BF16. A dry run validates files and flags only; it leaves `auto` unresolved. This option applies only to `--method linearspec`.
+
+- `--head-backend persistent` requires full SM80. The paper used an A100 80 GB. The CUDA pointer kernel is compiled for `sm_80` and uses one resident block per SM.
+- `--head-backend torch` keeps the paged KV and recurrent-state path but runs the sequential head with PyTorch operations. It avoids building the persistent extension and disables the drafter's CUDA graphs. It still needs SGLang, FlashInfer, Triton and a token ranking. The PyTorch head does not use the persistent head's quantization, so proposals and acceptance can differ. Use this path to test compatibility, not to reproduce the paper's speedups.
+
+H100, RTX 4090/5090 and partitioned GPUs have not been validated. Kernel support and available memory vary. The worker does not support tensor parallelism or CPU serving.
 
 For portable text-only generation, run `python -m linear_spec.runtime.reference` in the **training environment**; see the [reference CLI](reference.md). It does not need a token ranking, stub or server. It is a separate command, not an automatic fallback from `runtime.serve` or a substitute for fused throughput measurements. The configuration checks below work without a GPU.
 
-Use the [separate environments](setup.md). For serving, the reference stack is Linux, Python 3.12, PyTorch 2.13.0 with CUDA 13.0, Triton 3.7.1, FlashInfer 0.6.18, Transformers 5.12.1, SGLang **0.5.21** and sglang-kernel 0.4.7. You also need a CUDA toolkit with `nvcc`, a compatible C++ compiler, Ninja and writable local build caches. The first launch builds the pointer extension and captures CUDA graphs. Serving reads safetensors directly. **Speculators is not needed for SGLang**; use it in the training environment for training, reference generation and offline draft evaluation.
+Use the [separate environments](setup.md). For serving, the reference stack is Linux, Python 3.12, PyTorch 2.13.0 with CUDA 13.0, Triton 3.7.1, FlashInfer 0.6.18, Transformers 5.12.1, SGLang **0.5.21** and sglang-kernel 0.4.7. For the persistent head you also need a CUDA toolkit with `nvcc`, a compatible C++ compiler, Ninja and writable local build caches. Its first launch builds the pointer extension and captures CUDA graphs. The experimental head uses PyTorch for the vocabulary projection and pointer loop. It does not bypass the other serving dependencies. Serving reads safetensors directly. **Speculators is not needed for SGLang**; use it in the training environment for training, reference generation and offline draft evaluation.
 
 This is a code-only release. Supply your own local Qwen3.5 target, tokenizer, trained draft directories and inputs. No checkpoints, token rankings, responses, media or benchmark assets are included. Use trusted local files and put all outputs outside the checkout. Commands below run from the repository root after installation.
 
@@ -110,6 +115,19 @@ The paper used four GPU-swapped timing runs, BF16 weights/KV, FP32 recurrent sta
 For multimodal checkpoints add `--multimodal` to the server. LinearSpec applies the request's M-RoPE offset to draft positions and to the inverse rotation of lift keys, not to KV page indices. A new prefill (zero prefix length) starts with a clean offset even if the request ID is reused. An explicit offset, including zero, replaces the old one. Later prefill chunks and decode steps without fresh metadata keep the request's last offset. DFlash-based drafts use 1-D positions.
 
 For images, supply a nonempty `image_data` list in prompt order alongside `text` or `conversations`, not `input_ids`. After chat-template rendering, the client requires one `<|image_pad|>` token per image, normally written as `<|vision_start|><|image_pad|><|vision_end|>`. Missing or extra placeholders are rejected, including placeholders without `image_data`. Each entry must be a `data:image/png;base64,` or `data:image/jpeg;base64,` URL followed by valid Base64 without whitespace. The client checks the decoded file signature against the declared type before sending; it does not decode pixels or verify the entire file. Prepare images and the chat template locally. The CLI does not ingest videos, extract frames, or reconstruct the long-video benchmark.
+
+### Check greedy parity
+
+Run the benchmark once per server with the **same** prompts, local target revision, tokenizer, template, token limit and decoding settings. Add `--save-generations` to each invocation and use separate `--out` paths. These files contain model responses; keep them outside the repository.
+
+```bash
+python -m linear_spec.eval.parity --baseline "$RUN/plain.jsonl" \
+  --candidate "$RUN/linearspec.jsonl"
+```
+
+The comparator pairs unique request IDs, checks fingerprints of the rendered requests (including media and sampling parameters), and compares every output token and finish reason. A fingerprint does not identify the model revision or runtime. Exit codes: 0 for exact parity, 1 for differences, 2 for invalid or incomparable inputs. Only use `--allow-legacy` if both files predate fingerprints and you independently checked the prompts. `first_mismatch_index` is zero-based; `null` with different stop reasons means the token IDs match.
+
+For a mismatch, replay the request alone and after another request. Compare the target's top two log probabilities at the first differing token before attributing a change to the draft. In a short 4B image example, plain decoding and block verification ranked the same two candidates in opposite order at output token 5. The gap was 0.125 in both paths. Stock DFlash and LinearSpec agreed, even with a five-token limit. This identifies a difference in target scores, not a specific numerical cause. A speed comparison is not a correctness check.
 
 ## 4. Offline AL on held-out captures
 

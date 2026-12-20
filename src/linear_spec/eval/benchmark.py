@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import http.client
 import json
 import time
@@ -85,6 +86,12 @@ def request_body(
             _check_image(image)
         body["image_data"] = images
     return body
+
+
+def request_fingerprint(body: Row) -> str:
+    """Bind a saved completion to its effective inputs without saving the prompt."""
+    payload = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def read_stream(
@@ -266,7 +273,10 @@ def main() -> None:
     summary = summarize(results, wall)
     if args.out:
         with args.out.open("x") as output:
-            for result in results:
+            # Do not charge prompt hashing to either serving or benchmark time.
+            for result, (_, body) in zip(results, jobs, strict=True):
+                if args.save_generations:
+                    result["request_sha256"] = request_fingerprint(body)
                 output.write(json.dumps(result, ensure_ascii=False) + "\n")
     if args.prompt is not None:
         summary["text"] = results[0]["text"]

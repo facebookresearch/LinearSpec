@@ -265,8 +265,15 @@ class GDNMarkovHead(nn.Module):
         """One slot when serving: write ``prev_id [N]`` into ``state [N, Hv, dk,
         dv]``, read it with ``hidden [N, H]``'s query; returns ``(bias [N, V],
         new state)``."""
+        low, state = self.step_low_rank(prev_id, hidden, state)
+        return self.bias(low), state
+
+    def step_low_rank(
+        self, prev_id: Tensor, hidden: Tensor, state: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        """Advance once, leaving the low-rank read available to the pointer."""
         q, k, v, beta, g = (t.float() for t in self._inputs(prev_id, hidden))
         state = state.float() * torch.exp(g)[..., None, None]
         u = beta[..., None] * (v - torch.einsum("nhkv,nhk->nhv", state, k))
         state = state + torch.einsum("nhk,nhv->nhkv", k, u)
-        return self._bias(torch.einsum("nhkv,nhk->nhv", state, q)), state
+        return self._low(torch.einsum("nhkv,nhk->nhv", state, q)), state

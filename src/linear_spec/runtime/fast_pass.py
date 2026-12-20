@@ -289,6 +289,8 @@ class LiftPass:
             down, self.verifier_w, self.verifier_eps, offset=True, residual=x, shift=1
         )
         if not argmax:
-            return hidden[None], fk.linear(hidden, self.lm_w)[None], None
+            # The torch head does its own argmax after the pointer update. Avoid
+            # the A100-tuned wide Triton tile on devices with less shared memory.
+            return hidden[None], F.linear(hidden, self.lm_w)[None], None
         logits, drafts = fk.linear_argmax(hidden, self.lm_w, self.vocab)
         return hidden[None], logits[None], drafts[None]

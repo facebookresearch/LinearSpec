@@ -7,6 +7,10 @@ below from the repository root. Supply a local dense Qwen3.5 target with its
 tokenizer, `config.json` and safetensors. No checkpoint, dataset or fitted
 projection ships with this code.
 
+Already have tokenized training and held-out JSONL files? The
+[single-GPU example](single_gpu.md) runs capture, fitting, short training and
+offline evaluation in one command with per-stage timing and memory reports.
+
 ## Choose a recipe and capture the right layers
 
 Pass either the short name or the original key to `--arm`. Both select the

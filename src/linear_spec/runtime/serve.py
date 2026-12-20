@@ -50,6 +50,12 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Use multimodal speculative hooks and the LinearSpec M-RoPE offset",
     )
+    p.add_argument(
+        "--head-backend",
+        choices=("auto", "persistent", "torch"),
+        default="auto",
+        help="LinearSpec pointer head: SM80 persistent kernel or experimental PyTorch CUDA fallback",
+    )
     p.add_argument("--context-length", type=int, default=40960)
     p.add_argument("--mem-fraction-static", type=float, default=0.75)
     p.add_argument("--max-running-requests", type=int, default=1)
@@ -158,6 +164,10 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
         "--max-running-requests",
         str(args.max_running_requests),
     ]
+    if method == "linearspec":
+        env["LINEAR_SPEC_HEAD_BACKEND"] = args.head_backend
+    elif args.head_backend != "auto":
+        raise ValueError("Only LinearSpec supports --head-backend")
     if method != "linearspec" and (args.stub or args.token_rank):
         raise ValueError("Only LinearSpec uses --stub and --token-rank")
     if method == "plain":
@@ -240,6 +250,30 @@ def _check_fused_device() -> None:
     )
 
 
+def select_head(backend: str) -> str:
+    """Only the persistent head relies on full SM80 geometry and inline CUDA."""
+    import torch
+
+    if backend in ("auto", "persistent"):
+        try:
+            _check_fused_device()
+        except ValueError:
+            if backend == "persistent":
+                raise
+        else:
+            return "persistent"
+    if (
+        not torch.cuda.is_available()
+        or torch.version.hip is not None
+        or not torch.cuda.is_bf16_supported(including_emulation=False)
+    ):
+        raise ValueError(
+            "SGLang LinearSpec needs an NVIDIA GPU with native BF16. "
+            "See docs/reference.md for CPU text generation."
+        )
+    return "torch"
+
+
 def main() -> None:
     p = parser()
     args = p.parse_args()
@@ -255,7 +289,7 @@ def main() -> None:
                 print(json.dumps({"args": argv, "environment": env}, indent=2))
                 return
             if args.method == "linearspec":
-                _check_fused_device()
+                env["LINEAR_SPEC_HEAD_BACKEND"] = select_head(args.head_backend)
         except (ValueError, OSError, KeyError) as exc:
             p.error(str(exc))
         if version("sglang").split("+")[0] != "0.5.21":

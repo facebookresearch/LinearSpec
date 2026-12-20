@@ -4,95 +4,81 @@
 
 Haiyu Wang, Sai Qian Zhang, Steven Li · [arXiv:2612.02985](https://arxiv.org/abs/2612.02985)
 
-**LinearSpec drafts up to 15 tokens without a second prompt prefill or a separate draft key-value (KV) cache.** A hybrid vision-language model has already encoded the prompt in its recurrent states, convolution histories and attention cache. LinearSpec reads that memory directly and lets the target model verify the proposals.
+**LinearSpec proposes up to 15 tokens per round without a separate draft key-value (KV) cache.** Only the target vision-language model prefills the prompt. The drafter reads the target's memory instead of processing the same text and images a second time.
 
-**Code only.** No model weights, fitted projections or datasets are included. Both [CPU checks](#quick-start) use synthetic inputs. For real experiments, supply your own local Qwen3.5 target, tokenizer and data.
+**Code only.** No weights, fitted projections or datasets are included. [Try it on CPU](#quick-start) with synthetic inputs, or bring your own local Qwen3.5 target, tokenizer and data.
 
 ## How it works
 
-A round starts with one known token, the **anchor**. The target has processed everything before it. The drafter uses fine-tuned copies of the target's last four layers. A rank-256 projection estimates the input to the first copied layer for the anchor and 15 future positions, so all four layers can run once over the block.
+The **anchor** is the token the target just chose. A rank-256 projection estimates the hidden inputs for the anchor and 15 future positions. Fine-tuned copies of the target's last four layers process all 16 slots in one pass.
 
-```text
-Inputs to one round                  LinearSpec
+![Qwen3.5-4B passes recent cache rows, recurrent states, convolution histories and its final attention cache to LinearSpec. A sequential head returns proposals for target verification.](docs/assets/architecture.svg)
 
-Anchor + latest KV and conv rows --> Entry projection (16 slots)
-                                       |
-Recurrent and convolution states --> 3 Gated DeltaNet (GDN) layers
-                                       |
-Target's final attention cache ----> Causal attention + successor read
-                                       |
-Anchor, then earlier proposals ----> Sequential GDN head + bigram pointer
-                                       |
-                                       v
-                                     Target verifies the proposed chain
-```
-
-The sequential head conditions each proposal on the previous token. The pointer can suggest what followed the same pair of tokens earlier in the text. Only the target commits state; the drafter advances scratch copies of the recurrent states. This avoids storing a second copy of the prompt, but attention and lookups still cost more on longer inputs.
-
-[Walk through a decoding round](docs/method.md) to see how the target accepts a prefix and rejects the rest.
+The three Gated DeltaNet (GDN) layers advance scratch copies of the target states. Attention reads the target's KV cache in place. A sequential head uses earlier proposals and a pointer to repeated text to predict each next token. Only the target commits the matching prefix. Attention and lookups still cost more as context grows. [Trace one round in the code](docs/method.md).
 
 ## Results from the paper
 
-On **160 documents supplied as page images at 128K tokens**, LinearSpec decoded **17.1% faster than DFlash** and **8.6% faster than DSpark**. On short text it roughly matched DFlash and trailed DSpark.
+On **160 documents presented as page images at 128K tokens**, Qwen3.5-4B decoded **17.1% faster with LinearSpec than with DFlash** and **8.6% faster than with DSpark**. On short text, LinearSpec roughly matched DFlash (+0.6%) and trailed DSpark (−7.8%).
 
-| Qwen3.5-4B workload | Prompts | vs. DFlash | vs. DSpark |
-| --- | ---: | ---: | ---: |
-| Short text | 150 | +0.6% | −7.8% |
-| Long text, 8K–128K, excluding synthetic retrieval | 300 | +9.0% | +4.2% |
-| Page images, 128K (document QA and GovReport) | 160 | +17.1% | +8.6% |
-| All long multimodal, 128K (those documents plus 56 subtitled videos) | 216 | +15.4% | +8.2% |
+![LinearSpec decode speed gains over DFlash at 8K, 32K and 128K tokens: Qwen3.5-2B +1.3%, +21.7%, +45.6%; 4B +4.2%, +14.7%, +28.7%; 9B +2.3%, +16.1%, +32.1%.](docs/assets/performance.svg)
 
-These are [paper measurements](https://arxiv.org/abs/2612.02985) of **relative decode speed** (LinearSpec / baseline − 1), not end-to-end speedups. The authors used greedy decoding, batch size 1, SGLang 0.5.21 and one A100 80 GB per server. They retrained DFlash and reimplemented DSpark using the same training data and schedule as LinearSpec. Decode speed excludes prefill; including it, total time on the 216-prompt multimodal set was only 2.0% shorter than with DFlash.
+The chart shows **long text**, including synthetic retrieval. Excluding that task reduces the 4B gain over DFlash at 128K from 28.7% to 15.7%.
+
+The [paper](https://arxiv.org/abs/2612.02985) compares against retrained DFlash and a DSpark reimplementation on the same training data. It measures greedy decoding at batch size 1 in SGLang 0.5.21 on one A100 80 GB per server. **Decode speed excludes prefill.** Across all 216 long multimodal prompts, 4B decoded 15.4% faster than DFlash, but total request time fell by only 2.0%.
 
 ## Quick start
 
-Run from the repository root on Linux with Python 3.12. Neither check needs a GPU or a downloaded checkpoint.
+Run from the repository root on Linux with Python 3.12. Neither example needs a GPU or a model download.
 
-### 1. Check the entry projection on CPU
+### Check the entry projection
 
 ```bash
 python3.12 -m venv .venv-core
 source .venv-core/bin/activate
 python -m pip install -e '.[test]'
+python -m pip check
+python -m linear_spec.doctor core
 python -m pytest -q tests/integration/test_lift.py
 ```
 
-This checks the layer layout, document boundaries and the streaming fit against a dense reference.
+### Train a tiny draft on CPU
 
-### 2. Train a tiny draft on CPU
-
-In a fresh shell, follow [Training and capture](docs/setup.md#training-and-capture) to create the **training environment**. It requires `python -m pip install -e '.[train,test]'` **and** the pinned Speculators source revision with its matching `hs_connectors`. Run this example once (skip it here if you already ran it during setup):
+In a fresh shell, follow [Training and capture](docs/setup.md#training-and-capture). Install with `python -m pip install -e '.[train,test]' 'speculators==0.9.0'`. Speculators includes the matching connector dependency. Run the [example](examples/quickstart.py) once, choosing a **new** directory:
 
 ```bash
 python examples/quickstart.py --work-dir ../linearspec-demo
 ```
 
-Choose a new directory. The [example](examples/quickstart.py) builds a small random Qwen3.5 model, captures layer inputs, fits the projection, takes four optimizer steps and reloads the draft to evaluate a different synthetic document. See the [quickstart guide](docs/quickstart.md) for expected output. This checks the pipeline, not speed or model quality.
+The example captures a random target's layer inputs, fits the projection, trains a draft and reloads it for evaluation. Look for **4 training steps, 0 skipped documents and 104 held-out anchors**. See [expected output](docs/quickstart.md). This checks the pipeline, not speed or model quality.
 
-### 3. Choose an inference path
+### Train on your own data
 
-With your own trained draft, run `python -m linear_spec.doctor` to check which text path fits the current software and hardware. Use the [PyTorch reference](docs/reference.md) to inspect token choices without SGLang. For [fused serving](docs/inference.md), the launcher now prepares the temporary DFLASH configuration automatically. **Neither path requires a trained DFlash baseline.**
+For a local 2B, 4B or 9B target, use the [single-GPU walkthrough](docs/single_gpu.md). With two disjoint tokenized splits, the following command runs capture, fitting, training, reload and evaluation. It records per-stage time and GPU tensor memory in `report.json`.
+
+```bash
+python examples/train_local.py --model "$MODEL" --arm linearspec-2b \
+  --train "$INPUT" --eval "$EVAL" --work-dir "$RUN" --device cuda
+```
 
 ## Support and known limits
 
-| Area | What this repository supports |
+| Path | Scope |
 | --- | --- |
-| Targets | Dense Qwen3.5-2B, 4B and 9B. The [recipes](configs/e3/arms.json) cover LinearSpec, DFlash and the paper's DSpark reimplementation. |
-| Local training | One device and one document per update. Use text captures or [experimental local image captures](docs/multimodal.md). This is not the distributed training pipeline from the paper. |
-| PyTorch reference | Single-prompt greedy text generation using a matching target and draft. Recomputes the prefix to inspect correctness; not a speed benchmark. |
-| Offline evaluation | Teacher-forced acceptance on held-out captures in the training environment. Use served runs to measure decode speed. |
-| Fused LinearSpec worker | Greedy chains in SGLang 0.5.21 on **one full NVIDIA A100 (SM80, 108 SMs)**. No H100, MIG partition or CPU serving path for this worker. See [inference](docs/inference.md) for CUDA build requirements and the token ranking file. |
+| [Recipes](configs/e3/arms.json) | Dense Qwen3.5-2B, 4B and 9B targets. LinearSpec, DFlash and the paper's DSpark reimplementation. |
+| [Local training](docs/training.md) | One device, one document per update. Use text or [experimental image captures](docs/multimodal.md). This is not the paper's distributed training pipeline. |
+| [PyTorch reference](docs/reference.md) | Greedy text generation for one prompt. Recomputes the prefix to inspect token choices, not to benchmark speed. |
+| [Offline evaluation](docs/inference.md) | Teacher-forced acceptance on held-out captures. Use served runs to measure decode speed. |
+| [SGLang worker](docs/inference.md) | One GPU, greedy chains and a token ranking. The persistent head requires full SM80 (108 SMs). An experimental PyTorch head avoids that extension on other native-BF16 NVIDIA GPUs. H100 and consumer cards have not been validated. |
 
 **GPU output parity:** Greedy verification does not guarantee identical token sequences across GPU execution paths. In a Qwen3.5-4B check, one open-ended image description differed from plain autoregressive decoding. Stock DFlash and LinearSpec produced the same sequence on that example. These checks used synthetic images, not the paper's long-document benchmark.
 
-Use **separate training and serving environments**: they pin different Transformers versions. Install `python -m pip install -e '.[serve]'` in a fresh environment for SGLang. For optional local response generation with vLLM, use `python -m pip install -e '.[regenerate]'` in the training environment. See [setup](docs/setup.md) for the complete instructions.
-
 ## Repository guide
 
-1. [Prepare data](docs/data.md) and choose the [capture layers for your recipe](docs/training.md). Split documents before capture and keep the target revision fixed.
-2. [Fit the entry projection](docs/lift.md) on the training split only. DFlash and DSpark use different capture layers and skip this fit.
-3. [Train a draft](docs/training.md) and [evaluate or serve it](docs/inference.md). See also the [multimodal guide](docs/multimodal.md) and [reference](docs/reference.md).
-4. Trace the implementation from the [draft model](src/linear_spec/speculators_ext/model.py) to [offline evaluation](src/linear_spec/eval/evaluate.py) or the [SGLang worker](src/linear_spec/runtime/sglang_gdn.py).
+- **Set up:** Use [separate environments](docs/setup.md) for training and serving (`.[serve]`); their Transformers versions differ. Optional training extras are `.[vision]` for images and `.[regenerate]` for vLLM response generation.
+- **Train:** [Split and capture data](docs/data.md), [fit the projection](docs/lift.md) on training documents only, then [train a draft](docs/training.md). DFlash and DSpark use different capture layers and skip the fit.
+- **Run:** Check your environment with `python -m linear_spec.doctor`. Use the matching target and trained draft for [reference generation](docs/reference.md) or [fused serving](docs/inference.md). Neither requires a trained DFlash baseline.
+- **Check correctness:** Add `--check-greedy` to the reference decoder, or [compare saved token sequences](docs/inference.md#check-greedy-parity) from two servers. Run `bash scripts/check_cpu.sh core` for the [offline CPU suite](docs/setup.md#cpu-tests-and-ci).
+- **Read the code:** [Draft model](src/linear_spec/speculators_ext/model.py) · [Offline evaluator](src/linear_spec/eval/evaluate.py) · [SGLang worker](src/linear_spec/runtime/sglang_gdn.py)
 
 ## Citation
 
