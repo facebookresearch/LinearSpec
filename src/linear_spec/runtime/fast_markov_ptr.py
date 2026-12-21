@@ -16,6 +16,7 @@ from torch import Tensor
 from torch.utils.cpp_extension import load_inline
 
 from . import fast_markov_smem as FMS
+from .hardware import cuda_flags, current_arch
 
 BLOCK = FMS.BLOCK
 GROWS, VROWS, KV, WS, WV = 128, 256, 1024, 1296, 1280  # the 4B (4 KV heads); ptr_dims
@@ -456,14 +457,20 @@ def _module(
     timing: int,
     kv_heads: int = 4,
     hv: int = 32,
+    *,
+    device: torch.device | None = None,
 ) -> object:
+    arch = current_arch(device)
+    if arch == 90 and (fmt, kv_heads, hv) != (0, 4, 32):
+        raise ValueError("Experimental SM90 requires the 4B FP8 pointer kernel")
     key = (fmt, cwt, cwo, store, timing)
     kvtag = "" if kv_heads == 4 else f"kv{kv_heads}_"  # four KV heads by default
     hvtag = "" if hv == 32 else f"hv{hv}_"  # the 2B's GDN head: 16 V heads
-    name = f"fast_markov_ptr_v{FMS._VERSION}_{_VERSION}_{kvtag}{hvtag}" + "".join(
-        map(str, key)
+    name = (
+        f"fast_markov_ptr_v{FMS._VERSION}_{_VERSION}_sm{arch}_{kvtag}{hvtag}"
+        + "".join(map(str, key))
     )
-    mkey = key + (kv_heads, hv)
+    mkey = key + (kv_heads, hv, arch)
     if mkey not in _MODULES:
         _MODULES[mkey] = load_inline(
             name=name,
@@ -471,8 +478,7 @@ def _module(
             cuda_sources=_ptr_source(kv_heads, hv),
             functions=["launch"],
             extra_cuda_cflags=[
-                "-O3",
-                "-gencode=arch=compute_80,code=sm_80",
+                *cuda_flags(arch),
                 f"-DFMS_FMT={fmt}",
                 f"-DFMS_CWT={cwt}",
                 f"-DFMS_CWO={cwo}",
@@ -518,6 +524,11 @@ class FastMarkovSmemPtrLoop(FMS.FastMarkovSmemLoop):
             kv_heads  # before the base init, which builds the kernel (_variant)
         )
         super().__init__(head, subset, fmt=fmt)
+        if any(
+            x.device != self.w.w_tok.device
+            for x in (hist, ridx, tlen, r2t, vbuf, *pointer.parameters())
+        ):
+            raise ValueError("Pointer weights and buffers must be on the head device")
         if (
             hist.dtype != torch.int32
             or r2t.dtype != torch.int32
@@ -584,6 +595,7 @@ class FastMarkovSmemPtrLoop(FMS.FastMarkovSmemLoop):
             int(timing),
             self.kv_heads,
             self.w.num_v_heads,
+            device=self.w.w_tok.device,
         )
 
     def setup(self, hidden: Tensor, logits: Tensor) -> None:
@@ -599,6 +611,11 @@ class FastMarkovSmemPtrLoop(FMS.FastMarkovSmemLoop):
         ts: Tensor | None = None,
     ) -> Tensor:
         w = self.w
+        if any(
+            x is not None and x.device != w.w_tok.device
+            for x in (anchor, state0, forced, ts)
+        ):
+            raise ValueError("Persistent inputs must be on the head device")
         anchor = anchor.reshape(-1)
         if anchor.dtype != torch.int64 or state0.dtype != torch.float32:
             raise ValueError("anchor int64, state0 fp32")

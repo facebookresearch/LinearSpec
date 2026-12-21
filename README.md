@@ -105,13 +105,14 @@ For the original LinearSpec training computation, use `--backend paper` on CUDA.
 | [Local training](docs/training.md) | One document per worker per update. Run on a single device or use [torchrun on one node](docs/distributed.md). Supports text and [experimental image captures](docs/multimodal.md). |
 | [PyTorch reference](docs/reference.md) | Greedy text generation for one prompt. Recomputes the prefix to inspect token choices, not to benchmark speed. |
 | [Offline evaluation](docs/inference.md) | Teacher-forced acceptance on held-out captures. Use served runs to measure decode speed. |
-| [SGLang worker](docs/inference.md) | One GPU, greedy chains and a token ranking. The persistent head requires full SM80 (108 SMs). An experimental PyTorch head avoids that extension on other native-BF16 NVIDIA GPUs. H100 and consumer cards have not been validated. |
+| [SGLang worker](docs/inference.md) | One GPU, greedy chains and a token ranking. The persistent head targets full SM80 (108 SMs) by default. [Experimental H100 96 GB support](docs/hopper.md) is opt-in for LinearSpec 4B only. An experimental PyTorch head avoids that extension on other native-BF16 NVIDIA GPUs. Consumer cards have not been validated. |
 
 **GPU output parity:** Greedy verification does not guarantee identical token sequences across GPU execution paths. In a Qwen3.5-4B check, one open-ended image description differed from plain autoregressive decoding. Stock DFlash and LinearSpec produced the same sequence on that example. These checks used synthetic images, not the paper's long-document benchmark.
 
 ## Repository guide
 
 - **Set up:** Use [separate environments](docs/setup.md) for training and serving (`.[serve]`); their Transformers versions differ. Optional training extras are `.[vision]` for images and `.[regenerate]` for vLLM response generation.
+- **Serving dependency:** SGLang 0.5.21 pins `cuda-tile==1.6.0rc5`. We ran LinearSpec 4B text and image checks on SM80 and SM90 with stable `1.6.0`, but that combination fails `pip check`. See [wheel availability and installation checks](docs/setup.md#serving) before installing.
 - **Train:** [Split and capture data](docs/data.md), [fit the projection](docs/lift.md) on training documents only, then [train a draft](docs/training.md). DFlash and DSpark use different capture layers and skip the fit.
 - **Run:** Check your environment with `python -m linear_spec.doctor`. Use the matching target and trained draft for [reference generation](docs/reference.md) or [fused serving](docs/inference.md). Neither requires a trained DFlash baseline.
 - **Check correctness:** Add `--check-greedy` to the reference decoder, or [compare saved token sequences](docs/inference.md#check-greedy-parity) from two servers. Run `bash scripts/check_cpu.sh core` for the [offline CPU suite](docs/setup.md#cpu-tests-and-ci).

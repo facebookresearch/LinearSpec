@@ -18,6 +18,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from .hardware import fused_arch
 from .sglang_gdn import BLOCK, SGLangGDNDrafter
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ def batch_limit(max_context: int, backend: str) -> int:
     if raw not in {str(n) for n in BATCH_CAPS}:
         raise ValueError(f"LINEAR_SPEC_BATCH_MAX must be one of {BATCH_CAPS}")
     if backend != "persistent":
-        raise ValueError("Batched LinearSpec requires the persistent SM80 head")
+        raise ValueError("Batched LinearSpec requires the persistent head")
     if not BLOCK < max_context <= MAX_CONTEXT:
         raise ValueError(f"Batched LinearSpec context length must be 17..{MAX_CONTEXT}")
     mm = os.environ.get("LINEAR_SPEC_MULTIMODAL", "0")
@@ -57,9 +58,7 @@ def check_runner(base: SGLangGDNDrafter, runner: Any) -> None:
     ):
         raise ValueError("Batched LinearSpec requires single-GPU FlashInfer serving")
     _check_model(base)
-    props = torch.cuda.get_device_properties(base.fast.lm_w.device)
-    if (props.major, props.minor, props.multi_processor_count) != (8, 0, 108):
-        raise ValueError("Batched LinearSpec requires a full SM80 GPU (108 SMs)")
+    fused_arch(torch.cuda.get_device_properties(base.fast.lm_w.device))
 
 
 def _check_model(base: SGLangGDNDrafter) -> None:

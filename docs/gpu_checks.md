@@ -19,7 +19,7 @@ This checks transitive requirements with `pip check`, exact versions and device 
 python scripts/checks/batched_baselines.py --max-batch 4 --vocab 248320
 ```
 
-Use a full A100 for both kernel checks. This script synthesizes weights, a page table, history and two representative layers (windowed and full attention). It runs the real fused DFlash and DSpark draft code, not a target verifier. It compares eager logits and proposals to batch-one replay and checks CUDA graph proposals after changing only one row and permuting the batch. The smaller default vocabulary uses less memory. Start at batch four before increasing the cap.
+Use a full A100 for the baseline check. Only the LinearSpec check below supports [experimental H100 96 GB execution](hopper.md). This script synthesizes weights, a page table, history and two representative layers (windowed and full attention). It runs the real fused DFlash and DSpark draft code, not a target verifier. It compares eager logits and proposals to batch-one replay and checks CUDA graph proposals after changing only one row and permuting the batch. The smaller default vocabulary uses less memory. Start at batch four before increasing the cap.
 
 ## Test the 4B LinearSpec kernels
 

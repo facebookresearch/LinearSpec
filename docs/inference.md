@@ -1,11 +1,11 @@
 # Local inference and evaluation
 
-**Choose a serving head for one NVIDIA GPU.** The launcher checks the first visible GPU before starting SGLang. `--head-backend auto` is the default. It selects the persistent head on full SM80 (108 SMs), or the experimental PyTorch head on other GPUs with native BF16. A dry run validates files and flags only; it leaves `auto` unresolved. This option applies only to `--method linearspec`.
+**Choose a serving head for one NVIDIA GPU.** The launcher checks the first visible GPU before starting SGLang. `--head-backend auto` is the default. It selects the persistent head on full SM80 (108 SMs) or an [opted-in H100 96 GB](hopper.md), and the experimental PyTorch head on other GPUs with native BF16. A dry run validates files and flags only; it leaves `auto` unresolved. This option applies only to `--method linearspec`.
 
-- `--head-backend persistent` requires full SM80. The paper used an A100 80 GB. The CUDA pointer kernel is compiled for `sm_80` and uses one resident block per SM.
+- `--head-backend persistent` requires full SM80 unless you opt in to the 4B H100 path. The paper used an A100 80 GB. The CUDA pointer kernel is compiled for the selected architecture and launches one cooperative block per SM.
 - `--head-backend torch` keeps the paged KV and recurrent-state path but runs the sequential head with PyTorch operations. It avoids building the persistent extension and disables the drafter's CUDA graphs. It still needs SGLang, FlashInfer, Triton and a token ranking. The PyTorch head does not use the persistent head's quantization, so proposals and acceptance can differ. Use this path to test compatibility, not to reproduce the paper's speedups.
 
-H100, RTX 4090/5090 and partitioned GPUs have not been validated. Kernel support and available memory vary. The worker does not support tensor parallelism or CPU serving.
+Other H100 configurations, RTX 4090/5090 and partitioned GPUs have not been validated. Kernel support and available memory vary. The worker does not support tensor parallelism or CPU serving.
 
 For portable text-only generation, run `python -m linear_spec.runtime.reference` in the **training environment**; see the [reference CLI](reference.md). It does not need a token ranking, stub or server. It is a separate command, not an automatic fallback from `runtime.serve` or a substitute for fused throughput measurements. The configuration checks below work without a GPU.
 

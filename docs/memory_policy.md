@@ -88,8 +88,8 @@ The [usual head and batching restrictions](inference.md) still apply.
 
 Run `python -m linear_spec.doctor serve` in the serving environment to inspect
 package versions, tool availability, compute capability, SM count and BF16
-support without starting the server or compiling the head. It should **reject**
-an H100 for the persistent path. `python -m linear_spec.doctor serve-torch`
+support without starting the server or compiling the head. It rejects an H100
+for the persistent path unless the [4B opt-in](hopper.md) and device checks pass. `python -m linear_spec.doctor serve-torch`
 checks prerequisites for the existing experimental, non-batched PyTorch head;
 it does not establish end-to-end compatibility or performance.
 
@@ -102,9 +102,8 @@ cuobjdump --list-elf "$EXT"
 ```
 
 An `sm_80` image is not native Hopper (`sm_90`) code. A matching image alone
-would not prove that the kernels are safe or correct. This release builds the
-persistent head for SM80 and requires 108 SMs. Its blocks wait for one another
-and must be resident together. The batched head also fixes its score grid at
-108 blocks. Changing a build flag or using a different FlashInfer cache does
-not validate those assumptions. **H100 persistent and batched execution remain
-unsupported.** The memory flag never selects or enables a kernel.
+would not prove that the kernels are safe or correct. The persistent head
+checks native code, cooperative launch and occupancy at the selected shared
+memory size. The batched head uses the device SM count for its score grid,
+key buffers and final reduction. The memory flag never enables a kernel.
+H100 correctness checks did not exercise this optional memory policy.

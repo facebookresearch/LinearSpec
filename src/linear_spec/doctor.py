@@ -18,6 +18,20 @@ class Device(NamedTuple):
     capability: tuple[int, int]
     sms: int
     bf16: bool
+    name: str = ""
+    total_memory: int = 0
+
+    @property
+    def major(self):
+        return self.capability[0]
+
+    @property
+    def minor(self):
+        return self.capability[1]
+
+    @property
+    def multi_processor_count(self):
+        return self.sms
 
 
 def device_info() -> Device | None:
@@ -30,6 +44,8 @@ def device_info() -> Device | None:
         (props.major, props.minor),
         props.multi_processor_count,
         torch.cuda.is_bf16_supported(including_emulation=False),
+        props.name,
+        props.total_memory,
     )
 
 
@@ -70,9 +86,16 @@ def inspect_workflow(
     """Choose a recommendation, never launch a service or silently install packages."""
     version_of = version_of or package_version
     bf16 = gpu is not None and gpu.bf16
-    full_a100 = gpu is not None and gpu.capability == (8, 0) and gpu.sms == 108 and bf16
+    from .runtime.hardware import fused_arch
+
+    arch = None
+    if gpu and bf16:
+        try:
+            arch = fused_arch(gpu)
+        except ValueError:
+            pass
     if mode == "auto":
-        mode = "serve" if full_a100 and version_of("sglang") else "reference"
+        mode = "serve" if arch and version_of("sglang") else "reference"
     required: dict[str, str | None] = {
         "torch": ">=2.9",
         "numpy": ">=2.0",
@@ -96,9 +119,13 @@ def inspect_workflow(
                 device = None
         else:
             tools = ["nvcc", "ninja", "c++"]
-        if mode == "serve" and not full_a100:
+        if mode == "serve" and arch == 90:
+            hints.append(
+                "Experimental native SM90 JIT for the 4B LinearSpec pointer only; validate graph replay and outputs before timing."
+            )
+        if mode == "serve" and not arch:
             errors.append(
-                "The persistent LinearSpec head needs an SM80 GPU with 108 SMs and native BF16. "
+                "The persistent LinearSpec head needs native BF16 and a full SM80 GPU with 108 SMs by default. "
                 "See docs/reference.md for text generation."
             )
             device = None  # There is no CPU fallback in the fused server.

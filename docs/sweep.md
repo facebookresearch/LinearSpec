@@ -77,6 +77,8 @@ python -m linear_spec.eval.sweep \
   dense 4B draft kernels at server limits 2–32. It does not change `plain`,
   `stock-dflash` or limit-one launches. Check first-use logs as described for
   [LinearSpec](batched_gdn.md) and [the baselines](batched_baselines.md).
+  On an [opted-in H100 96 GB](hopper.md), limit the batched sweep to `plain`
+  and `linearspec`; fused batched baselines require full SM80.
 - Use `--multimodal` for [prepared inline images](multimodal.md). On supported
   4B configurations it can be combined with `--batched`. Choose context and
   memory settings that fit **every** set and

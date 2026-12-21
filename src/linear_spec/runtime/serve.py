@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import overlay
+from .hardware import fused_arch
 from .prepare import STUB_MARKER, prepare_stub, stub_config, validate_target
 
 
@@ -59,7 +60,8 @@ def parser() -> argparse.ArgumentParser:
         "--head-backend",
         choices=("auto", "persistent", "torch"),
         default="auto",
-        help="LinearSpec pointer head: SM80 persistent kernel or experimental PyTorch CUDA fallback",
+        help="LinearSpec pointer head: persistent on full A100 or experimental PyTorch CUDA fallback. "
+        "EXPERIMENTAL 4B on full H100 96 GB requires LINEAR_SPEC_EXPERIMENTAL_SM90=1.",
     )
     p.add_argument("--context-length", type=int, default=40960)
     p.add_argument("--mem-fraction-static", type=float, default=0.75)
@@ -67,7 +69,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--batched",
         action="store_true",
-        help="Use the experimental 4B draft kernels across requests on full SM80; "
+        help="Use experimental 4B kernels across requests on full A100 (or opted-in H100 for LinearSpec); "
         "set --max-running-requests to 2–32. Off by default.",
     )
     # Only eval.live_swap creates an isolated two-request experiment.
@@ -330,21 +332,19 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
     return argv, env
 
 
-def _check_fused_device() -> None:
+def _check_fused_device(*, allow_sm90: bool = True) -> None:
     import torch
 
-    if torch.cuda.is_available():
-        props = torch.cuda.get_device_properties(0)
-        if (props.major, props.minor, props.multi_processor_count) == (8, 0, 108):
-            return
-    raise ValueError(
-        "Fused LinearSpec requires a full NVIDIA A100 (SM80, 108 SMs) as CUDA device 0; "
-        "use --dry-run for configuration checks or see docs/reference.md for text generation"
-    )
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        raise ValueError(
+            "Fused serving needs an NVIDIA CUDA device (full A100 by default); "
+            "use --dry-run for configuration checks or see docs/reference.md for text generation"
+        )
+    fused_arch(torch.cuda.get_device_properties(0), allow_sm90=allow_sm90)
 
 
 def select_head(backend: str) -> str:
-    """Only the persistent head relies on full SM80 geometry and inline CUDA."""
+    """Only the persistent head relies on full-device geometry and inline CUDA."""
     import torch
 
     if backend in ("auto", "persistent"):
@@ -382,7 +382,7 @@ def main() -> None:
                 print(json.dumps({"args": argv, "environment": env}, indent=2))
                 return
             if args.batched:
-                _check_fused_device()
+                _check_fused_device(allow_sm90=args.method == "linearspec")
             elif args.method == "linearspec":
                 env["LINEAR_SPEC_HEAD_BACKEND"] = select_head(args.head_backend)
         except (ValueError, OSError, KeyError) as exc:

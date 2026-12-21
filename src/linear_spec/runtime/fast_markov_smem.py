@@ -8,12 +8,13 @@ pointer specialization inserts its lookup and gate into this kernel."""
 from __future__ import annotations
 
 import math
+
 import torch
 import triton
 from torch import Tensor
 
-
 from . import fast_markov as FM
+from .hardware import fused_arch
 
 STEPS = FM.STEPS
 BLOCK = FM.BLOCK
@@ -615,6 +616,7 @@ __global__ void __launch_bounds__(NT, 1) smem_loop_kernel(Params p) {
 void launch(int64_t fmt, int64_t nblocks, int64_t smem, std::vector<int64_t> ptrs, int64_t N,
             int64_t tmax, int64_t lstride, int64_t store, int64_t cache_wtok, int64_t cache_wout,
             int64_t vchunk, int64_t V, double eps, double qscale, double rup) {
+  TORCH_CHECK(ptrs.size() == 24, "persistent head: pointer count");
   Params p;
   int i = 0;
   p.anchor = (const long long*)ptrs[i++];
@@ -658,8 +660,31 @@ void launch(int64_t fmt, int64_t nblocks, int64_t smem, std::vector<int64_t> ptr
   TORCH_CHECK(fmt == FMS_FMT && cache_wtok == FMS_CWT && cache_wout == FMS_CWO &&
                   store == FMS_STORE && (p.ts != nullptr) == (FMS_TIMING != 0),
               "module compiled for another variant");
-  cudaFuncSetAttribute(smem_loop_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
-  smem_loop_kernel<<<(int)nblocks, NT, (size_t)smem, stream>>>(p);
+  // Blocks poll one another's tagged words. Capacity alone is not a scheduling
+  // guarantee: use a cooperative launch, never fall back to an ordinary grid.
+  int device = -1;
+  cudaDeviceProp props{};
+  C10_CUDA_CHECK(cudaGetDevice(&device));
+  C10_CUDA_CHECK(cudaGetDeviceProperties(&props, device));
+  TORCH_CHECK(props.major * 10 + props.minor == LS_ARCH && props.multiProcessorCount == LS_SMS &&
+              nblocks == props.multiProcessorCount && props.cooperativeLaunch && props.maxThreadsPerBlock >= NT,
+              "persistent head: expected a cooperative SM", LS_ARCH, " device with ", LS_SMS, " SMs");
+  TORCH_CHECK(nblocks > HV && (nblocks - HV) * NWARP >= 384 && tmax > 0 && tmax <= 2 * NT / 16 &&
+              smem > 0 && (size_t)smem <= props.sharedMemPerBlockOptin,
+              "persistent head: invalid tile, pointer or shared-memory geometry");
+  C10_CUDA_CHECK(cudaFuncSetAttribute(smem_loop_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+  cudaFuncAttributes attr{};
+  C10_CUDA_CHECK(cudaFuncGetAttributes(&attr, smem_loop_kernel));
+  TORCH_CHECK(attr.binaryVersion == LS_ARCH && attr.maxThreadsPerBlock >= NT &&
+              attr.maxDynamicSharedSizeBytes >= smem && attr.sharedSizeBytes + smem <= props.sharedMemPerBlockOptin,
+              "persistent head: incompatible kernel image or resource limits");
+  int active = 0;
+  C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active, smem_loop_kernel, NT, (size_t)smem));
+  TORCH_CHECK(active > 0 && nblocks <= (int64_t)active * props.multiProcessorCount,
+              "persistent head: grid cannot be co-resident (", active, " blocks/SM, ", smem, " shared bytes)");
+  void* args[] = {&p};
+  C10_CUDA_CHECK(cudaLaunchCooperativeKernel(smem_loop_kernel, dim3((unsigned)nblocks), dim3(NT),
+                                             args, (size_t)smem, stream));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 """
@@ -758,6 +783,19 @@ class FastMarkovSmemLoop:
             raise ValueError(
                 f"kernel is specialized to the GDN head shapes (32 or 16 V heads): {shapes}"
             )
+        props = torch.cuda.get_device_properties(dev)
+        self.arch = fused_arch(props)
+        self.blocks = props.multi_processor_count
+        if self.arch == 90 and (
+            fmt != "fp8"
+            or hv != 32
+            or vocab != 248320
+            or w.w_hid.shape != (8256, 2560)
+            or subset.shape != (65536,)
+        ):
+            raise ValueError(
+                "Experimental SM90 requires the 4B FP8 head with 65,536 bias rows"
+            )
         self.subset = subset.to(device=dev, dtype=torch.int32).contiguous()
         n = self.n = self.subset.numel()
         if n % 16 or self.subset.unique().numel() != n:
@@ -770,12 +808,8 @@ class FastMarkovSmemLoop:
         else:
             self.rowmul = torch.ones(n, dtype=torch.float32, device=dev)
             self.img = fragment_image(w_sub, fmt)
-        props = torch.cuda.get_device_properties(dev)
-        self.blocks = props.multi_processor_count
-        if (props.major, props.minor, self.blocks) != (8, 0, 108):
-            raise NotImplementedError(
-                "The persistent kernel requires a full A100 (SM80, 108 SMs)"
-            )
+        # Keep the conservative A100 plan when PyTorch does not report an
+        # opt-in limit. CUDA verifies the actual byte count before every launch.
         self.limit = getattr(props, "shared_memory_per_block_optin", 166912)
         self.ntiles = n // 16
         plans = [cache] if cache is not None else [(1, 1), (1, 0), (0, 1), (0, 0)]
@@ -856,7 +890,9 @@ class FastMarkovSmemLoop:
                 if excess and counts[i] == top:
                     counts[i] -= 1
                     excess -= 1
-        if min(counts) < 1:
+        # Every block must publish a tagged winner. Each of the 512 threads
+        # stages at most two logits, with 16 rows per tile.
+        if min(counts) < 1 or t > 64 or sum(counts) != self.ntiles:
             return None
         sizes = [
             self.FIXED
@@ -883,6 +919,12 @@ class FastMarkovSmemLoop:
                 "hidden must be a contiguous [1, 16, H] tensor, H % 128 == 0"
             )
         torch.mm(h, self.w.w_hid.t(), out_dtype=torch.float32, out=self.phid)
+        if (
+            logits.device != self.w.w_tok.device
+            or logits.dtype != torch.bfloat16
+            or logits.shape != (1, BLOCK, self.vocab)
+        ):
+            raise ValueError("Expected bf16 logits [1, 16, V] on the head device")
         slots = logits[0]
         if slots.stride(1) != 1 or slots.data_ptr() % 16 or slots.stride(0) % 8:
             raise ValueError("logits rows must be contiguous and 16-byte aligned")

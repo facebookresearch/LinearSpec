@@ -6,7 +6,7 @@ Use **both** `--batched` and `--multimodal` with a local Qwen3.5-4B vision-langu
 
 ## Run a comparison
 
-Follow [Local inference](inference.md) to prepare the serving environment and checkpoints. Use SGLang 0.5.21, one full A100 (SM80, 108 SMs), FlashInfer and greedy decoding. The launcher uses BF16, disables the prefix cache and sets a prefill chunk size of 8,192. Set `MODEL`, `DRAFT`, `TOKEN_RANK` and `RUN` as in the inference guide. Start **one** server at a time:
+Follow [Local inference](inference.md) to prepare the serving environment and checkpoints. Use SGLang 0.5.21, one full A100 (SM80, 108 SMs), FlashInfer and greedy decoding. Only the LinearSpec path also supports the [H100 96 GB opt-in](hopper.md). The launcher uses BF16, disables the prefix cache and sets a prefill chunk size of 8,192. Set `MODEL`, `DRAFT`, `TOKEN_RANK` and `RUN` as in the inference guide. Start **one** server at a time:
 
 ```bash
 common=(--target "$MODEL" --multimodal --batched --max-running-requests 4 \

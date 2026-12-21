@@ -196,7 +196,7 @@ def main():
         ap.error("Run without -O: correctness assertions must be enabled")
     from linear_spec.runtime.serve import _check_fused_device
 
-    _check_fused_device()
+    _check_fused_device(allow_sm90=False)
     cap, vocab = args.max_batch, args.vocab
     torch.manual_seed(1)
     worker = make_worker(cap, vocab)

@@ -50,6 +50,7 @@ from torch import Tensor
 
 from .fast_markov import BLOCK, STEPS
 from .fast_markov_smem import fragment_image, quantize_fp8_rows
+from .hardware import cuda_flags, current_arch, fused_arch
 from .sglang_gdnb_kernels import head_prep_sorted
 
 PNCH = 16  # pointer lookup chunks per request (the kernel's PNCH)
@@ -770,10 +771,19 @@ __global__ void pick_kernel(int j, int nblk, const long long* __restrict__ bkeys
   }
 }
 
-void loop(std::vector<int64_t> p, int64_t B, int64_t slot_stride,
+void loop(std::vector<int64_t> p, int64_t B, int64_t nscore, int64_t slot_stride,
           double eps, double qscale, double rup, std::vector<int64_t> pp,
           double bgo, double boostk) {
-  constexpr int N = 65536, nscore = 108, rpr = 16;
+  constexpr int N = 65536, rpr = 16;
+  // No polling across blocks here: stream dependencies order the kernels.
+  // The score grid, key buffer stride and final reduction must agree exactly.
+  int device = -1;
+  cudaDeviceProp props{};
+  C10_CUDA_CHECK(cudaGetDevice(&device));
+  C10_CUDA_CHECK(cudaGetDeviceProperties(&props, device));
+  TORCH_CHECK(props.major * 10 + props.minor == LS_ARCH && props.multiProcessorCount == LS_SMS &&
+              nscore == props.multiProcessorCount && props.maxThreadsPerBlock >= NT,
+              "batched head: incompatible device or score grid");
   TORCH_CHECK(B >= 2 && B <= 32, "batched head: invalid batch size");
   TORCH_CHECK(p.size() == 21 && pp.size() == 24, "batched head: pointer count");
   int i = 0;
@@ -802,6 +812,8 @@ void loop(std::vector<int64_t> p, int64_t B, int64_t slot_stride,
   // Bigram pointer: lookup + successor GEMVs on a side stream (joined before the gate),
   // overlapping the token projection and the head update as in the smem kernel's non-head blocks.
   PtrArgs pa{};
+  static const int side_device = device;
+  TORCH_CHECK(device == side_device, "batched head: side stream belongs to another device");
   static cudaStream_t side = nullptr;
   static cudaEvent_t ev_m = nullptr, ev_s = nullptr;
   {
@@ -850,46 +862,56 @@ void loop(std::vector<int64_t> p, int64_t B, int64_t slot_stride,
     C10_CUDA_CHECK(cudaEventRecord(ev_m, stream));
     C10_CUDA_CHECK(cudaStreamWaitEvent(side, ev_m, 0));
     ptr_scan_kernel<<<dim3(PNCH, (unsigned)B), NT, 0, side>>>(j, prev, pa);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     ptr_gemv_kernel<<<dim3((PVROWS + PGROWS) / NWARP, (unsigned)((B + 7) / 8)), NT, 0, side>>>(j, (int)B, emb, pa);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     C10_CUDA_CHECK(cudaEventRecord(ev_s, side));
     tokproj_kernel<<<tblocks, NT, tsmem, stream>>>(prev, (int)B, emb, w_tok, ptok, rows_per_block);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     head_kernel<<<dim3(HV, (unsigned)B), NT, 0, stream>>>(j, pool, slot_stride, midx, scratch, ptok, phid,
                                                          a_log, dt_bias, w_out, part, (float)eps, (float)qscale);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     C10_CUDA_CHECK(cudaStreamWaitEvent(stream, ev_s, 0));
     rvec_kernel<<<(unsigned)B, RR, 0, stream>>>(j, part, rfrag, (float)rup, pa);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
     switch ((B + 7) >> 3) {
 #define LS_SCORE(GG) \
   case GG: \
-    score_kernel<GG><<<nscore, NT, 0, stream>>>(j, (int)B, N / 16, wimg, rowmul, sub_ids, \
+    score_kernel<GG><<<(unsigned)nscore, NT, 0, stream>>>(j, (int)B, N / 16, wimg, rowmul, sub_ids, \
         rfrag, base, N, bkeys, rdown, pa.psucc, pa.boost, rpr); \
+    C10_CUDA_KERNEL_LAUNCH_CHECK(); \
     break;
       LS_SCORE(1) LS_SCORE(2) LS_SCORE(3) LS_SCORE(4)
 #undef LS_SCORE
     }
-    pick_kernel<<<(unsigned)B, 32, 0, stream>>>(j, nscore, bkeys, okey, prev, tokens, rpr, pa);
+    pick_kernel<<<(unsigned)B, 32, 0, stream>>>(j, (int)nscore, bkeys, okey, prev, tokens, rpr, pa);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
   }
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 """
 
 _CPP_SRC = r"""
 #include <torch/extension.h>
-void loop(std::vector<int64_t> p, int64_t B, int64_t slot_stride,
+void loop(std::vector<int64_t> p, int64_t B, int64_t nscore, int64_t slot_stride,
           double eps, double qscale, double rup, std::vector<int64_t> pp,
           double bgo, double boostk);
 """
 
 
-@lru_cache(maxsize=1)
-def _module() -> Any:
+def _module(device: torch.device | None = None) -> Any:
+    return _build(current_arch(device))
+
+
+@lru_cache(maxsize=2)
+def _build(arch: int) -> Any:
     from torch.utils.cpp_extension import load_inline
 
     return load_inline(
-        name="linear_spec_batched_ptr_sm80_v1",
+        name=f"linear_spec_batched_ptr_sm{arch}_v2",
         cpp_sources=_CPP_SRC,
         cuda_sources=_CUDA_SRC,
         functions=["loop"],
-        extra_cuda_cflags=["-O3", "-gencode=arch=compute_80,code=sm_80"],
+        extra_cuda_cflags=cuda_flags(arch),
     )
 
 
@@ -903,13 +925,17 @@ class BatchedHeadLoop:
     def __init__(self, smem: Any, max_b: int) -> None:
         w = smem.w
         dev = w.w_tok.device
+        props = torch.cuda.get_device_properties(dev)
+        fused_arch(props)
         if not 2 <= max_b <= 32 or (smem.fmt, smem.n, smem.vocab, smem.blocks) != (
             "fp8",
             65536,
             248320,
-            108,
+            props.multi_processor_count,
         ):
-            raise ValueError("Expected an SM80 FP8 pointer head with 65,536 bias rows")
+            raise ValueError(
+                "Expected one block per SM and an FP8 pointer head with 65,536 bias rows"
+            )
         if (
             w.rows,
             w.rank,
@@ -947,7 +973,7 @@ class BatchedHeadLoop:
         self.smem, self.w, self.max_b = smem, w, max_b
         self.n = smem.n
         self.vocab = smem.vocab
-        self.nscore = torch.cuda.get_device_properties(dev).multi_processor_count
+        self.nscore = smem.blocks
         f32 = {"dtype": torch.float32, "device": dev}
         self.ptok = torch.empty(max_b, w.rows, **f32)
         self.phid = torch.empty(max_b, BLOCK, w.rows, **f32)
@@ -1097,9 +1123,10 @@ class BatchedHeadLoop:
             self.okey.data_ptr(),
             self.tokens.data_ptr(),
         ]
-        _module().loop(
+        _module(self.prev.device).loop(
             ptrs,
             b,
+            self.nscore,
             pool.stride(0),
             float(self.w.eps),
             float(sm.qscale),

@@ -1,5 +1,5 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
-"""Offline LinearSpec differential check on a full A100. Uses local weights.
+"""Offline LinearSpec check on a full A100 or opted-in H100 96 GB. Uses local weights.
 
 PYTHONPATH=$PWD/src HF_HUB_OFFLINE=1 python scripts/checks/batched_gdn.py \
     --target "$MODEL" --draft "$DRAFT" --token-rank "$TOKEN_RANK" --cap 4
@@ -105,7 +105,7 @@ def main():
     if not __debug__:
         p.error("Run without -O: correctness assertions must be enabled")
     if not torch.cuda.is_available():
-        p.error("Requires a full A100; CPU execution cannot validate CUDA kernels")
+        p.error("Requires a supported CUDA device; see docs/gpu_checks.md")
     from linear_spec.runtime.serve import _check_fused_device
 
     _check_fused_device()

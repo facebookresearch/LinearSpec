@@ -45,6 +45,32 @@ def test_workflow_depends_on_device_and_environment(gpu, has_sglang, workflow, d
         assert "cuda-tile" not in result["packages"]
 
 
+def test_h100_requires_opt_in_and_still_checks_the_exact_tile_pin(monkeypatch):
+    card = doctor.Device((9, 0), 132, True, "NVIDIA H100", 102085492736)
+    monkeypatch.delenv("LINEAR_SPEC_EXPERIMENTAL_SM90", raising=False)
+    assert (
+        doctor.inspect_workflow("auto", card, version_of=SERVE.get)["workflow"]
+        == "reference"
+    )
+    monkeypatch.setenv("LINEAR_SPEC_EXPERIMENTAL_SM90", "1")
+    with patch.object(doctor.shutil, "which", return_value="/bin/tool"):
+        report = doctor.inspect_workflow("auto", card, version_of=SERVE.get)
+        assert report["workflow"] == "serve" and not report["issues"]
+        assert any("SM90" in hint for hint in report["hints"])
+        stable = {**SERVE, "cuda-tile": "1.6.0"}
+        result = doctor.inspect_workflow("serve", card, version_of=stable.get)
+        assert result["issues"] == ["cuda-tile: expected 1.6.0rc5, found 1.6.0"]
+        for other in (
+            card._replace(sms=114),
+            card._replace(name="NVIDIA H200"),
+            card._replace(total_memory=80 * 2**30),
+        ):
+            assert (
+                doctor.inspect_workflow("serve", other, version_of=SERVE.get)["device"]
+                is None
+            )
+
+
 def test_torch_head_still_requires_the_server_stack_and_bf16():
     gpu = doctor.Device((9, 0), 132, True)
     with patch.object(doctor.shutil, "which", return_value=None):

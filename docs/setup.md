@@ -48,7 +48,7 @@ Install `python -m pip install -e '.[vision]'` in the training environment, then
 
 ## Serving
 
-The **persistent LinearSpec head** requires a full NVIDIA A100 (SM80, 108 SMs), not an H100 or an A100 partition. It compiles a CUDA extension at runtime. Install the CUDA toolkit (including `nvcc`), a compatible C++ compiler and Ninja, and use a writable extension cache. The server depends on SGLang 0.5.21 internals, sglang-kernel 0.4.7 and Transformers 5.12.1.
+The **persistent LinearSpec head** targets a full NVIDIA A100 (SM80, 108 SMs) by default. LinearSpec 4B also has an [experimental H100 96 GB path](hopper.md). Do not use a partitioned GPU. It compiles a CUDA extension at runtime. Install the CUDA toolkit (including `nvcc`), a compatible C++ compiler and Ninja, and use a writable extension cache. The server depends on SGLang 0.5.21 internals, sglang-kernel 0.4.7 and Transformers 5.12.1.
 
 **Check wheel availability first.** SGLang 0.5.21 requires exactly `cuda-tile==1.6.0rc5`. The source archive is a placeholder that tries to fetch the NVIDIA wheel; it cannot build the package from source offline. Your package source must provide the actual compatible wheel. The commands below require a binary for this dependency so a missing wheel fails explicitly.
 
@@ -66,11 +66,15 @@ The last command runs the [serving installation checks](gpu_checks.md) in fresh 
 
 If the first pip command reports **no matching distribution**, stop. Obtain the compatible `1.6.0rc5` wheel from a trusted package source before installing the serving stack, or use the [reference decoder](reference.md) in the training environment. Stable `1.6.0` does **not** satisfy this pin. If you see it in an existing environment, leave that environment alone and use a new dedicated serving venv. Do not bypass the dependency check or downgrade a shared installation. A successful import or server `--dry-run` is not proof of a consistent environment.
 
+**Tested environment versus supported installation.** We exercised 4B text and image generation, CUDA graph replay and batched drafting in an isolated environment with SGLang 0.5.21 and stable `cuda-tile==1.6.0`. These LinearSpec checks passed on full SM80 and the tested 132-SM H100, but `pip check` and `linear_spec.doctor serve` correctly report an unsatisfied dependency there. `1.6.0rc5` is a release candidate, not an alias for `1.6.0`. Those runs do not establish compatibility for every operator. Do not use that mixed environment as a lockfile or disable the version check.
+
+The worker relies on SGLang internals, including draft-block preparation, target verification, recurrent-state commit and multimodal position handling. A newer release that drops a dependency still needs a separate port and an end-to-end correctness check. Keep the serving environment separate from training.
+
 For the experimental PyTorch head, replace the last two commands with `python -m linear_spec.doctor serve-torch` and `python scripts/checks/serving.py --head-backend torch`. This mode checks the same SGLang dependencies and native BF16, without the persistent head's SM count or extension toolchain checks. Installing the package does not enable SGLang overrides. See [inference and evaluation](inference.md) for launch commands.
 
 ## Preflight and troubleshooting
 
-`python -m linear_spec.doctor` prints a JSON report. It selects the persistent `serve` workflow only with a full SM80 device (108 SMs), native BF16 and SGLang installed. Otherwise it checks `reference` and suggests `--device cuda` for native BF16 CUDA or `--device cpu` without it. To check one workflow explicitly, pass `core`, `train`, `vision`, `reference`, `serve` or `serve-torch`.
+`python -m linear_spec.doctor` prints a JSON report. It selects the persistent `serve` workflow with a full SM80 device (108 SMs) or an explicitly opted-in [H100 96 GB](hopper.md), native BF16 and SGLang installed. Otherwise it checks `reference` and suggests `--device cuda` for native BF16 CUDA or `--device cpu` without it. To check one workflow explicitly, pass `core`, `train`, `vision`, `reference`, `serve` or `serve-torch`.
 
 - `workflow` and `device` describe the recommended path, **not** a successful check. Read `issues` and `hints`: the command exits nonzero if it finds problems. It reports selected package versions, tools and hardware; it does not install packages, load a checkpoint, compile a kernel or launch a server. Run `python -m pip check` as well to check transitive requirements.
 - If extension compilation fails, check `nvcc --version`, `ninja --version` and `c++ --version`. Point `CUDA_HOME` to the matching toolkit. Set `PYTORCH_NVCC="$CUDA_HOME/bin/nvcc"` in the launch environment if an incompatible compiler cache wraps `nvcc`.
