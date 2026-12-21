@@ -77,7 +77,7 @@ For the experimental PyTorch head, replace the last two commands with `python -m
 
 `python -m linear_spec.doctor` prints a JSON report. It checks the environment, not the target model. It selects the persistent `serve` preflight with a full SM80 device (108 SMs) or an explicitly opted-in [H100 96 GB](hopper.md), native BF16 and SGLang installed. Otherwise it checks `reference` and suggests `--device cuda` for native BF16 CUDA or `--device cpu` without it. To check one workflow explicitly, pass `core`, `train`, `vision`, `reference`, `serve` or `serve-torch`.
 
-On H100, the persistent preflight applies to LinearSpec 4B only. For 2B or 9B use `python -m linear_spec.doctor serve-torch` and omit `--batched`; see the [launcher matrix](../README.md#linearspec-serving-hardware).
+On H100, the persistent preflight applies to LinearSpec 4B only. For 2B or 9B use `python -m linear_spec.doctor serve-torch` and omit `--batched`; see the [launcher matrix](inference.md#linearspec-serving-hardware).
 
 - `workflow` and `device` describe the recommended path, **not** a successful check. Read `issues` and `hints`: the command exits nonzero if it finds problems. It reports selected package versions, tools and hardware; it does not install packages, load a checkpoint, compile a kernel or launch a server. Run `python -m pip check` as well to check transitive requirements.
 - If extension compilation fails, check `nvcc --version`, `ninja --version` and `c++ --version`. Point `CUDA_HOME` to the matching toolkit. Set `PYTORCH_NVCC="$CUDA_HOME/bin/nvcc"` in the launch environment if an incompatible compiler cache wraps `nvcc`.

@@ -22,7 +22,11 @@ For the exact settings and known differences, see the [paper training recipe](pa
 
 [Enlarge the diagram](assets/performance.svg) · [Original Figure 1](https://arxiv.org/pdf/2612.02985#page=1) · [Figure 2 and source code](method.md#follow-figure-2-in-the-implementation)
 
-The page and video icons above are illustrations. The [README chart](../README.md#results-from-the-paper) instead compares three workloads side by side. Its dots and triangles are the point estimates from [Table 11](https://arxiv.org/pdf/2612.02985#page=21). The horizontal lines are 95% paired bootstrap intervals over prompts; zero means equal decode speed. The short-text estimate against DFlash is +0.6% (−1.7% to +2.9%), so that comparison does not establish a win.
+The page and video icons above are illustrations. The [README chart](../README.md#results-from-the-paper) uses the five context lengths from Table 16 **without** synthetic retrieval. The chart below answers a different question: how does LinearSpec compare with both baselines on three 4B workloads?
+
+![Qwen3.5-4B relative decode speed vs. DFlash and DSpark on short text, page images and long text. The latter includes synthetic retrieval.](assets/decode-speed.svg)
+
+The dots and triangles are point estimates from [Table 11](https://arxiv.org/pdf/2612.02985#page=21). Horizontal lines are 95% paired bootstrap intervals over prompts; zero means equal decode speed. The short-text estimate against DFlash is +0.6% (−1.7% to +2.9%), so that comparison does not establish a win.
 
 - **Figure 1(b), decode speed:** the headline gains (+17.1% over DFlash and +8.6% over DSpark) pool 100 document QA and 60 GovReport requests. They are not arithmetic means of the bars. [Table 11](https://arxiv.org/pdf/2612.02985#page=21) gives 95% confidence intervals for each comparison. The pooled intervals exclude zero; the document QA interval against DSpark alone includes zero. Table 2's long multimodal total adds 56 subtitled video requests for 4B. The release accepts ordered images, not the original video benchmark.
 - **Figure 1(c), acceptance length:** a separate analysis uses 32 multi-page prompts per length. The y-axis counts committed tokens per verification round (acceptance length, AL), not tokens per second. At 128K, the relative AL gains are 19.4% over DFlash and 12.2% over DSpark. Those percentages are not speedups.
@@ -39,6 +43,14 @@ Relative decode speed of LinearSpec vs. retrained DFlash, excluding prefill. The
 | Qwen3.5-2B | +1.3% | +21.7% | +45.6% | +26.3% |
 | Qwen3.5-4B | +4.2% | +14.7% | +28.7% | +15.7% |
 | Qwen3.5-9B | +2.3% | +16.1% | +32.1% | +19.6% |
+
+For the [homepage plot](../README.md#results-from-the-paper), remove the ten synthetic retrieval prompts at **each** length. These are relative decode speeds vs. retrained DFlash, not speedups vs. plain autoregressive decoding. A negative value means LinearSpec was slower.
+
+| Target, without synthetic retrieval | 8K | 16K | 32K | 64K | 128K |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-2B | −1.1% | +10.8% | +13.5% | +15.7% | +26.3% |
+| Qwen3.5-4B | +1.9% | +5.7% | +7.0% | +13.5% | +15.7% |
+| Qwen3.5-9B | +0.9% | +5.1% | +9.0% | +10.1% | +19.6% |
 
 [Table 2: all targets](https://arxiv.org/pdf/2612.02985#page=5) · [Table 11: confidence intervals](https://arxiv.org/pdf/2612.02985#page=21) · [Table 16: retrieval breakdown](https://arxiv.org/pdf/2612.02985#page=25)
 

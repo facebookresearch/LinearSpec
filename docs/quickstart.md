@@ -1,6 +1,21 @@
-# Train a tiny LinearSpec draft on CPU
+# Two CPU examples
 
-If you just want to trace a [single decoding round](method.md#worked-example-where-acceptance-stops), run `python examples/one_round.py` with the core package. The training exercise below is independent: its target has random weights, so it will not produce the `C D E` illustration.
+## Trace a decoding round
+
+With the [core package](setup.md#core-cpu-check) installed, run these commands from the repository root:
+
+```bash
+python examples/one_round.py
+python examples/one_round.py --accept-all
+```
+
+![The pointer suggests C D F after a repeated A B. The target accepts C D, rejects F and chooses E.](assets/one-round.svg)
+
+The first run prints `Output: C D E | AL: 3`. The second prints `Output: C D F G | AL: 4`: the three proposals all match, so the target supplies an extra token. The [example](../examples/one_round.py) runs real pointer and acceptance functions, but takes every suggestion and uses scripted target predictions. [Follow each lookup](method.md#worked-example-where-acceptance-stops).
+
+## Train a tiny LinearSpec draft on CPU
+
+This independent exercise uses a random target, not the scripted example above. It tests the full training pipeline without a model download.
 
 Activate the [training environment](setup.md#training-and-capture), including
 Speculators and its matching `hs_connectors`. The core-only and serving

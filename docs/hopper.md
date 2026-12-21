@@ -8,7 +8,7 @@ Use the [serving environment](setup.md#serving), a CUDA 13 toolkit with `nvcc`, 
 
 Set the variable in the server shell only for this test. Without it, the H100 persistent path stays disabled. With it, `--head-backend auto` selects `persistent` for dense Qwen3.5-4B only. It selects `torch` for 2B and 9B even if the variable is still set. The launcher reads the target configuration, not the directory name: 4B and 9B both have 32 layers but differ in hidden width (2,560 vs. 4,096).
 
-Use `--head-backend persistent` explicitly to require the native path. On H100, a 2B or 9B target then fails before SGLang starts. For those targets, omit `--batched` and use `auto` or `torch`; this selects an experimental fallback, not a validated H100 configuration. See the [hardware matrix](../README.md#linearspec-serving-hardware).
+Use `--head-backend persistent` explicitly to require the native path. On H100, a 2B or 9B target then fails before SGLang starts. For those targets, omit `--batched` and use `auto` or `torch`; this selects an experimental fallback, not a validated H100 configuration. See the [hardware matrix](inference.md#linearspec-serving-hardware).
 
 ```bash
 export PYTHONPATH="$PWD/src" HF_HUB_OFFLINE=1
