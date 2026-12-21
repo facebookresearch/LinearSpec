@@ -56,7 +56,10 @@ def test_h100_requires_opt_in_and_still_checks_the_exact_tile_pin(monkeypatch):
     with patch.object(doctor.shutil, "which", return_value="/bin/tool"):
         report = doctor.inspect_workflow("auto", card, version_of=SERVE.get)
         assert report["workflow"] == "serve" and not report["issues"]
-        assert any("SM90" in hint for hint in report["hints"])
+        assert any(
+            "SM90" in hint and "4B" in hint and "serve-torch" in hint
+            for hint in report["hints"]
+        )
         stable = {**SERVE, "cuda-tile": "1.6.0"}
         result = doctor.inspect_workflow("serve", card, version_of=stable.get)
         assert result["issues"] == ["cuda-tile: expected 1.6.0rc5, found 1.6.0"]

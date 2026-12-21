@@ -2,11 +2,15 @@
 
 """CPU checks for device selection, tile layouts and inline CUDA build contracts."""
 
+import json
+import os
+import sys
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import pytest
 import torch
+from safetensors.torch import save_file
 
 from linear_spec.runtime import hardware, serve, sglang_gdnb
 
@@ -30,6 +34,112 @@ def hopper(monkeypatch):
     monkeypatch.setenv(hardware.SM90_OPT_IN, "1")
 
 
+@pytest.mark.parametrize("width,depth", [(2048, 24), (2560, 32), (4096, 32)])
+@pytest.mark.parametrize("mm", [False, True])
+def test_launch_checks_target_before_importing_sglang(
+    tmp_path, hopper, monkeypatch, capsys, width, depth, mm
+):
+    # Exercise the real CLI, including VLM text_config and the generated stub.
+    # The directory name is deliberately unrelated to the target size.
+    target, draft = tmp_path / "model", tmp_path / "draft"
+    text = {
+        "model_type": "qwen3_5_text",
+        "hidden_size": width,
+        "num_hidden_layers": depth,
+        "vocab_size": 248320,
+    }
+    cfg = {
+        "top_layers": list(range(depth - 4, depth)),
+        "markov_pointer": True,
+        "transformer_layer_config": {"hidden_size": width},
+    }
+    for directory, config in (
+        (target, {"text_config": text} if mm else text),
+        (draft, cfg),
+    ):
+        directory.mkdir()
+        (directory / "config.json").write_text(json.dumps(config))
+        save_file({"unused": torch.ones(1)}, directory / "model.safetensors")
+    rank = tmp_path / "rank.safetensors"
+    save_file({"token_rank": torch.arange(65536)}, rank)
+    cli = [
+        "serve",
+        "--method",
+        "linearspec",
+        "--target",
+        str(target),
+        "--draft",
+        str(draft),
+        "--token-rank",
+        str(rank),
+    ]
+    if mm:
+        cli.append("--multimodal")
+
+    for name in ("auto", "persistent", "torch"):
+        with monkeypatch.context() as m:
+            # Isolate main's process-wide mutations, not just the argv patch.
+            m.setattr(os, "environ", os.environ.copy())
+            m.setattr(sys, "argv", [*cli, "--head-backend", name])
+            m.setattr(serve, "version", lambda _: "0.5.21")
+            install, launch = Mock(), Mock()
+            m.setattr(serve.overlay, "install", install)
+            m.setattr(serve.runpy, "run_module", launch)
+            if name == "persistent" and width != 2560:
+                with pytest.raises(SystemExit) as exc:
+                    serve.main()
+                assert exc.value.code == 2
+                error = capsys.readouterr().err
+                assert (
+                    "H100" in error
+                    and "4B" in error
+                    and "--head-backend torch" in error
+                )
+                install.assert_not_called()
+                launch.assert_not_called()
+            else:
+                serve.main()
+                expected = (
+                    "persistent" if width == 2560 and name != "torch" else "torch"
+                )
+                assert os.environ["LINEAR_SPEC_HEAD_BACKEND"] == expected
+                install.assert_called_once()
+                launch.assert_called_once()
+
+
+def test_hopper_never_assumes_a_missing_or_incompatible_target_is_4b(
+    hopper, monkeypatch
+):
+    target = {"hidden_size": 2560, "num_hidden_layers": 32, "vocab_size": 248320}
+    for other in (
+        None,
+        {},
+        target | {"vocab_size": 65536},
+        target | {"num_hidden_layers": 24},
+    ):
+        assert serve.select_head("auto", target=other) == "torch"
+        with pytest.raises(ValueError, match="4B"):
+            serve.select_head("persistent", target=other)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda **kw: False)
+    with pytest.raises(ValueError, match="BF16"):
+        serve.select_head("auto", target=target | {"hidden_size": 4096})
+
+
+@pytest.mark.parametrize("width,depth", [(2048, 24), (2560, 32), (4096, 32)])
+def test_hopper_opt_in_does_not_change_a100_or_unopted_hopper(
+    hopper, monkeypatch, width, depth
+):
+    target = {"hidden_size": width, "num_hidden_layers": depth, "vocab_size": 248320}
+    with monkeypatch.context() as m:
+        m.setattr(torch.cuda, "get_device_properties", lambda _: A100)
+        assert serve.select_head("auto", target=target) == "persistent"
+        assert serve.select_head("persistent", target=target) == "persistent"
+    monkeypatch.delenv(hardware.SM90_OPT_IN)
+    assert serve.select_head("auto", target=target) == "torch"
+    with pytest.raises(ValueError, match=hardware.SM90_OPT_IN):
+        serve.select_head("persistent", target=target)
+
+
 @pytest.mark.parametrize("mm", ["0", "1"])
 def test_experimental_head_is_opt_in_in_both_launcher_and_worker(
     hopper, monkeypatch, mm
@@ -40,7 +150,9 @@ def test_experimental_head_is_opt_in_in_both_launcher_and_worker(
     monkeypatch.setattr(sglang_gdnb, "_check_model", lambda _: None)
     base = NS(batch_max=2, fast=NS(lm_w=NS(device=torch.device("cuda:0"))))
     assert sglang_gdnb.batch_limit(40960, "persistent") == 2
-    assert serve.select_head("auto") == serve.select_head("persistent") == "persistent"
+    target = {"hidden_size": 2560, "num_hidden_layers": 32, "vocab_size": 248320}
+    assert serve.select_head("auto", target=target) == "persistent"
+    assert serve.select_head("persistent", target=target) == "persistent"
     assert serve.select_head("torch") == "torch"
     sglang_gdnb.check_runner(base, NS())
     with pytest.raises(ValueError, match="A100"):

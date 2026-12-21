@@ -60,8 +60,9 @@ def parser() -> argparse.ArgumentParser:
         "--head-backend",
         choices=("auto", "persistent", "torch"),
         default="auto",
-        help="LinearSpec pointer head: persistent on full A100 or experimental PyTorch CUDA fallback. "
-        "EXPERIMENTAL 4B on full H100 96 GB requires LINEAR_SPEC_EXPERIMENTAL_SM90=1.",
+        help="LinearSpec: auto selects persistent on full A100, or for 4B only on a full "
+        "H100 96 GB with LINEAR_SPEC_EXPERIMENTAL_SM90=1. Otherwise it uses the "
+        "experimental PyTorch head on native-BF16 NVIDIA GPUs. Batched drafting requires persistent.",
     )
     p.add_argument("--context-length", type=int, default=40960)
     p.add_argument("--mem-fraction-static", type=float, default=0.75)
@@ -177,7 +178,10 @@ def _batch_capacity(args: argparse.Namespace, target: dict[str, Any]) -> int:
     return 1 << (limit - 1).bit_length()
 
 
-def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
+def server_config(
+    args: argparse.Namespace, *, resolve_device: bool = False
+) -> tuple[list[str], dict[str, str]]:
+    """Build a CPU-only plan unless a real launch requests device selection."""
     if not (1 <= args.port <= 65535 and 16 < args.context_length <= 262144 - 16):
         raise ValueError("Invalid server port or context length")
     if not 0 < args.mem_fraction_static < 1 or args.max_running_requests < 1:
@@ -329,10 +333,18 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
         "--speculative-draft-model-path",
         str(draft),
     ]
+    if resolve_device and not args.dry_run:
+        if args.batched:
+            # _batch_capacity has already required the full 4B layout.
+            _check_fused_device(allow_sm90=method == "linearspec")
+        elif method == "linearspec":
+            env["LINEAR_SPEC_HEAD_BACKEND"] = select_head(
+                args.head_backend, target=target
+            )
     return argv, env
 
 
-def _check_fused_device(*, allow_sm90: bool = True) -> None:
+def _check_fused_device(*, allow_sm90: bool = True) -> int:
     import torch
 
     if not torch.cuda.is_available() or torch.version.hip is not None:
@@ -340,21 +352,35 @@ def _check_fused_device(*, allow_sm90: bool = True) -> None:
             "Fused serving needs an NVIDIA CUDA device (full A100 by default); "
             "use --dry-run for configuration checks or see docs/reference.md for text generation"
         )
-    fused_arch(torch.cuda.get_device_properties(0), allow_sm90=allow_sm90)
+    return fused_arch(torch.cuda.get_device_properties(0), allow_sm90=allow_sm90)
 
 
-def select_head(backend: str) -> str:
-    """Only the persistent head relies on full-device geometry and inline CUDA."""
+def select_head(backend: str, *, target: dict[str, Any] | None = None) -> str:
+    """Resolve per-request drafting. An SM90 opt-in alone cannot identify a 4B target."""
     import torch
 
     if backend in ("auto", "persistent"):
         try:
-            _check_fused_device()
+            arch = _check_fused_device()
         except ValueError:
             if backend == "persistent":
                 raise
         else:
-            return "persistent"
+            # 4B and 9B both have 32 layers. Use the validated text config,
+            # not the checkpoint directory name, layer count alone or stub.
+            if arch != 90 or (
+                target is not None
+                and target.get("hidden_size") == 2560
+                and target.get("num_hidden_layers") == 32
+                and target.get("vocab_size") == 248320
+            ):
+                return "persistent"
+            if backend == "persistent":
+                raise ValueError(
+                    "H100 persistent serving requires dense Qwen3.5-4B (width 2560, "
+                    "32 layers, vocabulary 248320). For 2B or 9B use --head-backend torch "
+                    "or auto without --batched."
+                )
     if (
         not torch.cuda.is_available()
         or torch.version.hip is not None
@@ -377,14 +403,10 @@ def main() -> None:
                 tmp = stack.enter_context(TemporaryDirectory(prefix="linear-spec-"))
                 args.stub = Path(tmp) / "stub"
                 prepare_stub(args.target, args.stub)
-            argv, env = server_config(args)
+            argv, env = server_config(args, resolve_device=True)
             if args.dry_run:
                 print(json.dumps({"args": argv, "environment": env}, indent=2))
                 return
-            if args.batched:
-                _check_fused_device(allow_sm90=args.method == "linearspec")
-            elif args.method == "linearspec":
-                env["LINEAR_SPEC_HEAD_BACKEND"] = select_head(args.head_backend)
         except (ValueError, OSError, KeyError) as exc:
             p.error(str(exc))
         if version("sglang").split("+")[0] != "0.5.21":

@@ -121,7 +121,8 @@ def inspect_workflow(
             tools = ["nvcc", "ninja", "c++"]
         if mode == "serve" and arch == 90:
             hints.append(
-                "Experimental native SM90 JIT for the 4B LinearSpec pointer only; validate graph replay and outputs before timing."
+                "Experimental native SM90 JIT for LinearSpec 4B only. This probe does not read the model. "
+                "For 2B/9B use doctor serve-torch; auto selects torch without --batched."
             )
         if mode == "serve" and not arch:
             errors.append(

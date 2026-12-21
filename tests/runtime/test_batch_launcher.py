@@ -133,6 +133,33 @@ def test_batched_image_inputs_use_mrope_only_in_inherited_worker(plan):
     assert env["LINEAR_SPEC_BATCHED"] == "1"
 
 
+def test_live_batch_checks_hopper_opt_in_and_never_falls_back(plan, monkeypatch):
+    from types import SimpleNamespace
+
+    args, _ = plan
+    args.batched = True
+    args.dry_run = False
+    props = SimpleNamespace(
+        major=9,
+        minor=0,
+        multi_processor_count=132,
+        name="NVIDIA H100",
+        total_memory=int(95.1 * 2**30),
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _: props)
+    monkeypatch.delenv("LINEAR_SPEC_EXPERIMENTAL_SM90", raising=False)
+    with pytest.raises(ValueError, match="LINEAR_SPEC_EXPERIMENTAL_SM90"):
+        serve.server_config(args, resolve_device=True)
+    monkeypatch.setenv("LINEAR_SPEC_EXPERIMENTAL_SM90", "1")
+    _, env = serve.server_config(args, resolve_device=True)
+    assert env["LINEAR_SPEC_HEAD_BACKEND"] == "persistent"
+    args.head_backend = "torch"
+    with pytest.raises(ValueError, match="persistent"):
+        serve.server_config(args, resolve_device=True)
+
+
 def test_reject_unsupported_baseline_projection(plan):
     args, text = plan
     args.method = "dflash"

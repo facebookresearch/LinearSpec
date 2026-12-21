@@ -102,10 +102,23 @@ For the original LinearSpec training computation, use `--backend paper` on CUDA.
 | Path | Scope |
 | --- | --- |
 | [Recipes](configs/e3/arms.json) | Dense Qwen3.5-2B, 4B and 9B targets. LinearSpec, DFlash and the paper's DSpark reimplementation. |
-| [Local training](docs/training.md) | One document per worker per update. Run on a single device or use [torchrun on one node](docs/distributed.md). Supports text and [experimental image captures](docs/multimodal.md). |
+| [Local training](docs/training.md) | One document per worker per update by default, or one [fixed-width pack](docs/packing.md) with `--pack-length`. Run on a single device or use [torchrun on one node](docs/distributed.md). Supports text and [experimental image captures](docs/multimodal.md). |
 | [PyTorch reference](docs/reference.md) | Greedy text generation for one prompt. Recomputes the prefix to inspect token choices, not to benchmark speed. |
 | [Offline evaluation](docs/inference.md) | Teacher-forced acceptance on held-out captures. Use served runs to measure decode speed. |
-| [SGLang worker](docs/inference.md) | One GPU, greedy chains and a token ranking. The persistent head targets full SM80 (108 SMs) by default. [Experimental H100 96 GB support](docs/hopper.md) is opt-in for LinearSpec 4B only. An experimental PyTorch head avoids that extension on other native-BF16 NVIDIA GPUs. Consumer cards have not been validated. |
+| [SGLang worker](docs/inference.md) | Single-GPU greedy decoding. LinearSpec requires a trained draft and a token ranking. See the selection rules below. |
+
+### LinearSpec serving hardware
+
+The 2B, 4B and 9B columns show what `--head-backend auto` selects **without** `--batched`. `torch` is the experimental PyTorch **CUDA** head, not CPU execution. A backend choice does not mean that every model and device combination has been tested.
+
+| GPU and configuration | 2B | 4B | 9B | `--batched` |
+| --- | --- | --- | --- | --- |
+| Full A100 (SM80, 108 SMs) | `persistent` | `persistent` | `persistent` | 4B only |
+| [Full H100 96 GB](docs/hopper.md) (SM90, 132 SMs) with `LINEAR_SPEC_EXPERIMENTAL_SM90=1` | `torch` | `persistent` | `torch` | LinearSpec 4B only |
+| H100 without opt-in, or other NVIDIA GPUs with native BF16 | `torch` | `torch` | `torch` | Not supported |
+| CPU or GPU without native BF16 | Not supported | Not supported | Not supported | Not supported |
+
+On H100, explicitly requesting `persistent` for 2B or 9B stops the launch before SGLang loads the weights. Batched drafting never falls back to `torch`. The [fused batched DFlash and DSpark baselines](docs/batched_baselines.md) require full SM80. Only LinearSpec 4B was tested on H100, with text and image prompts. Other H100 variants, 2B/9B on H100 and consumer GPUs have not been validated. For CPU text generation use the [reference decoder](docs/reference.md).
 
 **GPU output parity:** Greedy verification does not guarantee identical token sequences across GPU execution paths. In a Qwen3.5-4B check, one open-ended image description differed from plain autoregressive decoding. Stock DFlash and LinearSpec produced the same sequence on that example. These checks used synthetic images, not the paper's long-document benchmark.
 

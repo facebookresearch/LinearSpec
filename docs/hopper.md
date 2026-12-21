@@ -6,7 +6,9 @@ This is a correctness-tested path for the dense Qwen3.5-4B LinearSpec draft on *
 
 Use the [serving environment](setup.md#serving), a CUDA 13 toolkit with `nvcc`, a compatible C++ compiler, Ninja and a writable cache. The device must support cooperative launches. Use a fresh cache for the selected architecture, not a prebuilt A100 extension or an A100-only FlashInfer cache. Set `MODEL`, `DRAFT` and `TOKEN_RANK` as in [local inference](inference.md). Use the multimodal training checkpoint for image inputs.
 
-Set the variable in the server shell only for this test. Without it, the H100 persistent path stays disabled. Use `--head-backend persistent` explicitly so an unsupported configuration fails rather than `auto` selecting the PyTorch head.
+Set the variable in the server shell only for this test. Without it, the H100 persistent path stays disabled. With it, `--head-backend auto` selects `persistent` for dense Qwen3.5-4B only. It selects `torch` for 2B and 9B even if the variable is still set. The launcher reads the target configuration, not the directory name: 4B and 9B both have 32 layers but differ in hidden width (2,560 vs. 4,096).
+
+Use `--head-backend persistent` explicitly to require the native path. On H100, a 2B or 9B target then fails before SGLang starts. For those targets, omit `--batched` and use `auto` or `torch`; this selects an experimental fallback, not a validated H100 configuration. See the [hardware matrix](../README.md#linearspec-serving-hardware).
 
 ```bash
 export PYTHONPATH="$PWD/src" HF_HUB_OFFLINE=1
