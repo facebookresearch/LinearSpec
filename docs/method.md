@@ -4,6 +4,19 @@
 
 Suppose the target has processed positions through `a − 1` and chosen the token at `a`. We know this **anchor** token, but not its hidden states. We also do not know the next 15 tokens. LinearSpec estimates a whole block of hidden states first, then proposes tokens in order. The distinction matters: it runs the four large draft layers **once per block**, not once per proposal.
 
+## Follow Figure 2 in the implementation
+
+The numbers in the [architecture diagram](../README.md#how-it-works) follow [Figure 2 of the paper](https://arxiv.org/pdf/2612.02985#page=3). Steps 1–3 run once for the block. Steps 4–5 repeat for each proposal. Verification belongs to the target, not the drafter.
+
+| Step | What to inspect | Code |
+| --- | --- | --- |
+| 1. Entry projection | Standardize the anchor and newest cache rows, then encode once and decode all slots. | [`_top_lift_rows`](../src/linear_spec/speculators_ext/model.py) · [Ridge initialization](lift.md) |
+| 2. Inherited GDN layers | Recover the committed recurrent and convolution state. During drafting, work on temporary state. | [Target continuations](../src/linear_spec/models/target_top.py) · [Live reads](../src/linear_spec/runtime/sglang_gdn.py) |
+| 3. Attention and successor read | Select matching keys and fetch later values without crossing the anchor. | [`lagged_read` and `AttentionContinuation`](../src/linear_spec/models/target_top.py) |
+| 4. Sequential head | Initialize from the final GDN state, then condition each step on the previous token. | [`GDNMarkovHead`](../src/linear_spec/speculators_ext/markov.py) |
+| 5. Context pointer | Look up the last two tokens, then gate the low-rank correction and the successor's logit boost. | [`path_pointer`](../src/linear_spec/models/pointer.py) · [`BigramPointer`](../src/linear_spec/speculators_ext/markov.py) |
+| Verification | Accept the matching prefix, choose the next token and commit the verified states. | [SGLang worker](../src/linear_spec/runtime/sglang_gdn.py) |
+
 ## Where the block starts
 
 The draft layers start as copies of the target's top four layers. They need both an input for each slot and a memory of everything before the anchor. Those come from different places.
