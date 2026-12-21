@@ -101,6 +101,8 @@ python -m linear_spec.runtime.serve --method stock-dflash --target "$MODEL" --dr
 
 ## 3. Measure served acceptance and speed
 
+The commands here use **`eval.benchmark`**, the client for an already running server. The [multi-method sweep](sweep.md#inputs-and-safety-checks) starts its own servers and takes only rendered `text` or prompt-only `input_ids`. For the sweep, [render chat conversations first](training_walkthrough.md#10-benchmark-held-out-requests).
+
 Start with a [workload builder](workloads.md) for local text, exact-length synthetic retrieval or page images. For a two-GPU experiment, the [paired client and report](paired_runs.md) measure the same requests on two loopback servers and compare repeated runs. The single-server command below also works with your own prompts.
 
 Use a local JSONL file containing one prompt per line. Each row takes a unique `id` and **one** of `text` (already rendered), `input_ids` (prompt only), or `conversations` in the [prompt preparation](data.md) format. Supply `--tokenizer "$MODEL"` for conversations; `--thinking` enables thinking in the template. A row's optional `max_new` can lower the command-line limit. Do not feed sequences with generated answers or loss masks to the benchmark.

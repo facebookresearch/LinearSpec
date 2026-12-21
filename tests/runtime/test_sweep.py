@@ -158,6 +158,69 @@ class SweepTest(unittest.TestCase):
             sweep.main(args)
         self.assertEqual(err.exception.code, 2)
 
+    def test_conversations_need_rendering_before_sweep(self):
+        self._fake_paths()
+        self.prompts.write_text(
+            '{"text":"rendered"}\n'
+            '{"id":"private-id","conversations":[{"role":"user","content":"secret-prompt"}]}\n'
+        )
+        for flags in ([], ["--plan-only"]):
+            with (
+                self.subTest(flags=flags),
+                redirect_stderr(io.StringIO()) as error,
+                patch.object(sweep, "execute") as execute,
+                self.assertRaises(SystemExit) as exc,
+            ):
+                sweep.main(self.args + self.linear + flags)
+            self.assertEqual(exc.exception.code, 2)
+            execute.assert_not_called()
+            self.assertFalse(self.out.exists())
+            message = error.getvalue()
+            for expected in (
+                "qa:short",
+                "request 2",
+                "conversations",
+                "text",
+                "input_ids",
+                "eval-requests.jsonl",
+                "docs/training_walkthrough.md",
+            ):
+                self.assertIn(expected, message)
+            for unexpected in ("--tokenizer", "private-id", "secret-prompt"):
+                self.assertNotIn(unexpected, message)
+
+    def test_sweep_input_hint_only_lists_supported_forms(self):
+        for row in (
+            {},
+            {"text": "hello", "input_ids": [1]},
+            {"text": "hello", "conversations": []},
+        ):
+            self.prompts.write_text(json.dumps(row))
+            with (
+                self.subTest(row=row),
+                redirect_stderr(io.StringIO()) as error,
+                self.assertRaises(SystemExit),
+            ):
+                sweep.main(self.args + self.linear + ["--plan-only"])
+            self.assertIn(
+                "exactly one of rendered text or prompt-only input_ids",
+                error.getvalue(),
+            )
+            self.assertNotIn("or conversations", error.getvalue())
+            self.assertNotIn("--tokenizer", error.getvalue())
+            self.assertFalse(self.out.exists())
+
+    def test_standalone_client_can_still_render_conversations(self):
+        turns = [{"role": "user", "content": "hello"}]
+        tokenizer = MagicMock()
+        tokenizer.apply_chat_template.return_value = "rendered prompt"
+        row = {"conversations": turns}
+        self.assertEqual(
+            benchmark.request_body(row, 8, tokenizer)["text"], "rendered prompt"
+        )
+        with self.assertRaisesRegex(ValueError, "--tokenizer"):
+            benchmark.request_body(row, 8)
+
     def test_reject_invalid_axes_and_inputs(self):
         args = self.args + ["--plan-only", "--methods", "plain"]
         for extra in (

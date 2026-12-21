@@ -1,61 +1,90 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="490" viewBox="0 0 1120 490" role="img" aria-labelledby="title desc">
-  <title id="title">Same hybrid target. Two ways to give a drafter context.</title>
-  <desc id="desc">The target prefills the prompt. DFlash and the DSpark baseline fuse target hidden states and build a second KV cache. LinearSpec continues scratch copies of the target's GDN states and reads its attention cache directly. There is no drafter prefill or growing draft KV cache.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="446" viewBox="0 0 1120 446" role="img" aria-labelledby="title desc">
+  <title id="title">How drafters access a long prompt</title>
+  <desc id="desc">Both designs start with a single target prefill. DFlash and the DSpark baseline fuse features at each prompt position, prefill six draft layers and store an additional KV history. LinearSpec reads target GDN states and KV rows in place, runs four inherited layers and proposes up to fifteen tokens without a separate draft KV history.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5 0 10 2 5Z" fill="#536378"/></marker>
+    <marker id="read" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5 0 10 2 5Z" fill="#166ac4"/></marker>
+  </defs>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, 'Liberation Sans', sans-serif; fill: #17283f; }
-    .heavy { font-size: 34px; font-weight: 700; }
-    .medium { font-size: 28px; font-weight: 600; }
-    .body { font-size: 26px; fill: #475b73; }
-    .blue { fill: #145bb1; }
-    .line { stroke-linecap: round; stroke-linejoin: round; fill: none; }
+    text { font-family: Arial, 'Liberation Sans', sans-serif; fill: #17283e; }
+    .name { font-weight: 700; font-size: 28px; }
+    .caption { font-size: 22px; font-weight: 600; }
+    .detail { font-size: 19px; fill: #4c5d72; }
+    .blue { fill: #115db5; }
+    .flow { fill: none; stroke: #536378; stroke-width: 2.4; stroke-linejoin: round; marker-end: url(#arrow); }
+    .reuse { fill: none; stroke: #166ac4; stroke-width: 2.6; stroke-linejoin: round; marker-end: url(#read); }
   </style>
-  <rect width="1120" height="490" rx="16" fill="#fff"/>
-  <!-- Both paths start at the target. No raw image or prompt is sent to a separate model. -->
-  <g id="target">
-    <rect x="18" y="16" width="1084" height="96" rx="14" fill="#142d4d"/>
-    <g transform="translate(54 36)" fill="none" stroke="#f8fbff" stroke-width="2.6" stroke-linejoin="round">
-      <rect x="0" y="1" width="39" height="49" rx="4"/><path d="M8 12h23M8 21h11M8 30h9"/>
-      <rect x="23" y="18" width="51" height="38" rx="4" fill="#24466b"/><circle cx="59" cy="29" r="4" fill="#ffcb79" stroke="none"/>
-      <path d="M29 48l12-15 10 12 6-6 11 9" stroke="#b9dafa"/>
+  <rect width="1120" height="446" fill="#fff"/>
+  <path d="M258 220H1096" stroke="#d4deea" stroke-width="1.6"/>
+  <!-- Each lane describes an alternative drafter for the same frozen target. -->
+  <g id="target" text-anchor="middle">
+    <g transform="translate(56 30)" fill="#fff" stroke="#526682" stroke-width="2.3" stroke-linejoin="round">
+      <path d="M0 7h39l12 12v47H0zM39 7v12h12M8 29h24M8 39h18M8 49h17"/>
+      <rect x="31" y="21" width="67" height="50" rx="3" fill="#edf5ff"/>
+      <circle cx="78" cy="36" r="5" stroke="none" fill="#c99740"/>
+      <path d="M38 62l17-20 13 15 8-8 15 13" fill="none" stroke="#2a78d6"/>
     </g>
-    <text x="150" y="75" font-size="31" style="fill:#fff">Text and images</text>
-    <path d="M407 64h60m-11-11 11 11-11 11" class="line" stroke="#aecdeb" stroke-width="4"/>
-    <text x="507" y="75" font-size="32" font-weight="700" style="fill:#fff">Hybrid target</text>
-    <path d="M769 37v54" stroke="#6583a4" stroke-width="2"/>
-    <text x="932" y="75" text-anchor="middle" font-size="30" style="fill:#dbeaff">One target prefill</text>
-    <path d="M560 112v14H280v23m280-23h280v23" class="line" stroke="#7990a8" stroke-width="3"/>
-    <path d="M271 140l9 10 9-10M831 140l9 10 9-10" class="line" stroke="#7990a8" stroke-width="3"/>
+    <text x="106" y="133" class="caption">Text + images</text>
+    <path d="M106 149V181" class="flow"/>
+    <text x="106" y="214" class="name">Target VLM</text>
+    <g id="target-stack" stroke-width="11">
+      <path d="M38 239H174M38 307H174" stroke="#5c718f"/>
+      <path d="M38 256H174M38 273H174M38 290H174M38 324H174M38 341H174M38 358H174" stroke="#c3cfdf"/>
+      <rect x="30" y="228" width="152" height="73" rx="4" fill="none" stroke="#2a78d6" stroke-width="2.6"/>
+    </g>
+    <text x="106" y="402" class="detail">One prefill</text>
   </g>
+  <path d="M183 264H218V107H282" class="flow"/>
+  <path d="M183 264H218V333H282" class="reuse"/>
+  <circle cx="218" cy="264" r="4" fill="#425c78"/>
   <g id="baseline">
-    <rect x="18" y="157" width="528" height="315" rx="14" fill="#f5f7fa" stroke="#dce3ed" stroke-width="2"/>
-    <text x="45" y="205" class="heavy">DFlash / DSpark</text>
-    <g transform="translate(46 231)">
-      <g fill="#a6b4c4"><rect width="21" height="22" rx="3"/><rect x="28" width="21" height="22" rx="3"/><rect x="56" width="21" height="22" rx="3"/></g>
-      <path d="M10 28v6h57v-6M38 34v21m-7-7 7 7 7-7" class="line" stroke="#667891" stroke-width="3"/>
-      <rect y="63" width="77" height="23" rx="4" fill="#677991"/>
+    <text x="267" y="46" class="name">DFlash / DSpark</text>
+    <g transform="translate(305 77)" stroke-width="11">
+      <path d="M0 0H141M0 23H141M0 46H141" stroke="#8799ae" stroke-dasharray="16 5"/>
+      <path d="M0 11H141M0 34H141M0 57H141" stroke="#c5d0dc" stroke-dasharray="16 5"/>
     </g>
-    <text x="146" y="254" class="medium">Target features</text>
-    <text x="146" y="315" class="medium">Fusion + draft prefill</text>
-    <path d="M44 344H518" stroke="#d7dfe9" stroke-width="2"/>
-    <g transform="translate(46 375)" fill="none" stroke-width="14" stroke-dasharray="12 5">
-      <path d="M0 0H81" stroke="#657993"/><path d="M0 23H81" stroke="#cf6738"/>
+    <path d="M459 82L498 103M459 132L498 111" stroke="#8191a5" stroke-width="2.2" fill="none"/>
+    <path d="M458 107H540" class="flow"/>
+    <g stroke="#64758a" fill="#f4f6f9" stroke-width="1.7">
+      <rect x="555" y="74" width="25" height="66" rx="3"/><rect x="588" y="74" width="25" height="66" rx="3"/>
+      <rect x="621" y="74" width="25" height="66" rx="3"/><rect x="654" y="74" width="25" height="66" rx="3"/>
+      <rect x="687" y="74" width="25" height="66" rx="3"/><rect x="720" y="74" width="25" height="66" rx="3"/>
     </g>
-    <text x="146" y="398" class="medium">Separate draft KV cache</text>
-    <text x="46" y="446" class="body">Draft memory grows with the prompt.</text>
+    <path d="M757 107H805" class="flow"/>
+    <g id="draft-kv" fill="none" stroke-linecap="butt">
+      <path d="M828 82H1051M828 99H1051M828 116H1051M828 133H1051" stroke="#f8dfd0" stroke-width="13" stroke-dasharray="12 4"/>
+      <path d="M828 82H899M828 99H947M828 116H995M828 133H1051" stroke="#cc6231" stroke-width="13" stroke-dasharray="12 4"/>
+      <path d="M1061 133h25m-7-7 7 7-7 7" stroke="#b75225" stroke-width="2.5"/>
+    </g>
+    <g text-anchor="middle">
+      <text x="375" y="171" class="caption">Fuse target features</text><text x="375" y="197" class="detail">At each prompt position</text>
+      <text x="650" y="171" class="caption">Draft prefill</text><text x="650" y="197" class="detail">6 draft layers</text>
+      <text x="948" y="171" class="caption" style="fill:#a6441c">Extra draft KV</text><text x="948" y="197" class="detail">Grows with the context</text>
+    </g>
   </g>
   <g id="linearspec">
-    <rect x="574" y="157" width="528" height="315" rx="14" fill="#edf5ff" stroke="#b3cff2" stroke-width="2"/>
-    <text x="601" y="205" class="heavy blue">LinearSpec</text>
-    <g transform="translate(603 231)">
-      <g fill="#aa8a4a"><rect width="22" height="22" rx="3"/><rect x="28" width="22" height="22" rx="3"/><rect x="56" width="22" height="22" rx="3"/></g>
-      <path d="M39 27v29m-7-7 7 7 7-7" class="line" stroke="#2a78d6" stroke-width="3"/>
-      <g fill="#2a78d6"><rect x="0" y="64" width="15" height="22" rx="3"/><rect x="21" y="64" width="15" height="22" rx="3"/><rect x="42" y="64" width="15" height="22" rx="3"/><rect x="63" y="64" width="15" height="22" rx="3" fill="#174f99"/></g>
+    <text x="267" y="263" class="name blue">LinearSpec</text>
+    <g id="target-memory">
+      <rect x="294" y="288" width="162" height="87" rx="5" fill="#f7f2e6" stroke="#b8a98a" stroke-width="1.7"/>
+      <g fill="#ab925f"><rect x="313" y="299" width="32" height="32" rx="2"/><rect x="359" y="299" width="32" height="32" rx="2"/><rect x="405" y="299" width="32" height="32" rx="2"/></g>
+      <path d="M329 300v30M314 315h30M375 300v30M360 315h30M421 300v30M406 315h30" stroke="#f7f2e6" stroke-width="2"/>
+      <path d="M308 354h135" stroke="#ab925f" stroke-width="18" stroke-dasharray="10 4"/>
     </g>
-    <text x="702" y="254" class="medium">Target GDN states + KV</text>
-    <text x="702" y="315" class="medium">4 inherited layers</text>
-    <path d="M600 344H1075" stroke="#c6dbf3" stroke-width="2"/>
-    <path d="M603 387h81" stroke="#2a78d6" stroke-width="15" stroke-dasharray="12 5"/>
-    <text x="702" y="398" class="medium blue">Reuse the target cache</text>
-    <text x="602" y="446" class="body">No draft prefill or second KV cache.</text>
+    <path d="M458 315h79" class="reuse"/><path d="M458 354h79" class="reuse" stroke-dasharray="6 4"/>
+    <g class="caption" text-anchor="middle">
+      <g fill="#d3e3f8" stroke="#2a78d6" stroke-width="2.4">
+        <rect x="550" y="298" width="43" height="68" rx="4"/><rect x="602" y="298" width="43" height="68" rx="4"/>
+        <rect x="654" y="298" width="43" height="68" rx="4"/><rect x="706" y="298" width="43" height="68" rx="4" fill="#b1d2fa"/>
+      </g>
+      <text x="571" y="340" class="blue">G</text><text x="623" y="340" class="blue">G</text><text x="675" y="340" class="blue">G</text><text x="727" y="340" class="blue">A</text>
+    </g>
+    <path d="M757 333H805" class="reuse"/>
+    <rect x="821" y="315" width="13" height="36" rx="2" fill="#6a4c93"/>
+    <path id="proposals" d="M842 333H1077" stroke-width="36" stroke="#2a78d6" stroke-dasharray="11 5"/>
+    <g text-anchor="middle">
+      <text x="375" y="399" class="caption">Read target memory</text><text x="375" y="425" class="detail">GDN states + KV cache</text>
+      <text x="650" y="399" class="caption">4 inherited layers</text><text x="650" y="425" class="detail">3 GDN + 1 attention</text>
+      <text x="948" y="399" class="caption blue">No draft KV cache</text><text x="948" y="425" class="detail">1 anchor + 15 draft slots</text>
+    </g>
   </g>
 </svg>

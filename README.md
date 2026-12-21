@@ -13,29 +13,29 @@ Haiyu Wang<sup>1,2</sup> · Sai Qian Zhang<sup>2</sup> · Steven Li<sup>1</sup><
 
 </div>
 
-**LinearSpec proposes up to 15 tokens per round without a separate draft KV cache.** Only the target model processes the prompt. The drafter reads the target's recurrent states and attention cache directly.
+**LinearSpec drafts directly from a hybrid vision-language model's memory.** It proposes up to 15 tokens per round using the target's recurrent states and key-value (KV) cache. The drafter never needs to prefill the prompt or build a second KV cache.
 
-![DFlash and the DSpark baseline fuse target features and build a separate draft KV cache. LinearSpec instead reads the target's GDN states and attention cache using four inherited layers.](docs/assets/memory-reuse.svg)
+![Two paths from the same target. DFlash and our DSpark baseline fuse target features and prefill a separate KV cache that grows with the prompt. LinearSpec reads the target's GDN states and KV cache through four inherited layers.](docs/assets/memory-reuse.svg)
 
 ## Highlights
 
-- **Long documents:** On 160 documents presented as page images at 128K tokens, Qwen3.5-4B decoded **17.1% faster with LinearSpec than with DFlash** and **8.6% faster than with DSpark**. [Table 11](https://arxiv.org/pdf/2612.02985#page=21)
-- **Memory:** With 32K-token inputs, LinearSpec's KV pool held **72.0% more tokens** than DFlash's in the paper's SGLang setup. This is capacity, not throughput. [Table 24](https://arxiv.org/pdf/2612.02985#page=31)
-- **Concurrency:** In a separate test with 32 simultaneous 32K-token text requests, LinearSpec decoded **29 at once**, versus **17 for DFlash** and **16 for DSpark**. [Table 25](https://arxiv.org/pdf/2612.02985#page=32)
+- **Decode speed.** On 160 documents presented as page images at 128K tokens, LinearSpec decoded **17.1% faster than DFlash** and **8.6% faster than DSpark** with Qwen3.5-4B, excluding prefill. [Table 11](https://arxiv.org/pdf/2612.02985#page=21)
+- **Cache capacity.** With 32K-token inputs, LinearSpec's KV pool held **72.0% more tokens** than DFlash's in the paper's SGLang setup. [Table 24](https://arxiv.org/pdf/2612.02985#page=31)
+- **Concurrency.** In a separate test with 32 concurrent 32K-token requests, LinearSpec decoded **29 at once**, versus **17 for DFlash** and **16 for DSpark**. [Table 25](https://arxiv.org/pdf/2612.02985#page=32)
 
 > **Code and scripts only.** Because of the training data terms, this release excludes trained drafts. We also do not distribute target weights, fitted projections or datasets. Both [CPU examples](docs/quickstart.md) run without a model download.
 
 ## How it works
 
-A rank-256 projection estimates the inputs for 16 slots: the token the target just chose and 15 future positions. Four fine-tuned copies of the target's top layers run **once per block**. Three Gated DeltaNet (GDN) layers advance temporary copies of the target's states. The last attention layer reads the target's key-value (KV) cache.
-
-A small sequential head then chooses tokens in order. Two lookups help recover repeated spans: attention retrieves values following similar positions, and a learned pointer suggests the token that followed an exact two-token match. The target verifies the block in one pass and commits only the matching prefix and its own next token.
+1. **Estimate a block.** A rank-256 projection uses the anchor (the token the target just chose) and the newest cache rows to estimate inputs for the anchor and 15 future positions.
+2. **Read the target's memory.** Four fine-tuned copies of the target's top layers run once per block. Three Gated DeltaNet (GDN) layers advance temporary copies of the target's states. The attention layer reads the target's KV cache and retrieves values following similar positions.
+3. **Propose and verify.** A sequential head chooses tokens in order. A learned pointer can favor the continuation of an exact two-token match. The target verifies the block in one pass and accepts the longest matching prefix, adding its own next token unless generation has ended.
 
 [Architecture and code map](docs/method.md#follow-figure-2-in-the-implementation) · [Worked example](docs/method.md#worked-example-where-acceptance-stops) · [Paper Figure 2](https://arxiv.org/pdf/2612.02985#page=3)
 
 ## Results from the paper
 
-**The advantage grows with context even without synthetic retrieval.** The plot uses 60 long-text prompts per length. Each curve compares LinearSpec with DFlash retrained for the same target. Positive values mean faster decoding.
+**The gain over DFlash grows with context.** On Qwen3.5-4B it rises from +1.9% at 8K to +15.7% at 128K, even after excluding synthetic retrieval. The three panels use the same scale. Each compares LinearSpec with DFlash retrained for that target on the same data.
 
 ![Relative decode speed vs. DFlash on long text without synthetic retrieval. From 8K to 128K the 2B result goes from −1.1% to +26.3%, 4B from +1.9% to +15.7%, and 9B from +0.9% to +19.6%.](docs/assets/context-scaling.svg)
 
@@ -120,9 +120,16 @@ For speed measurements, use [SGLang serving](docs/inference.md). The persistent 
 
 ## Evaluation
 
-In the serving environment, [prepare `MODEL`, `DRAFT` and `TOKEN_RANK`](docs/inference.md#1-prepare-serving-inputs). Set `RUN` to your workspace and `PROMPTS` to [held-out prompt JSONL](docs/inference.md#3-measure-served-acceptance-and-speed). For this short check, omit `max_new` in each row or set it to 2–32. This plans a comparison against **plain autoregressive decoding**, not DFlash:
+The sweep compares LinearSpec with **plain autoregressive decoding**, not DFlash. In the serving environment, [set `MODEL`, `RUN`, `DRAFT` and `TOKEN_RANK`](docs/inference.md#1-prepare-serving-inputs). Save held-out requests as `$RUN/eval-requests.jsonl`, one JSON object per line:
+
+```jsonl
+{"id":"qa-1","text":"The first five prime numbers are","max_new":32}
+```
+
+Use [rendered `text` or prompt-only `input_ids`](docs/sweep.md#inputs-and-safety-checks). If you have `conversations` in `eval-prompts.jsonl`, [apply the target's chat template first](docs/training_walkthrough.md#10-benchmark-held-out-requests). For this check, omit `max_new` or set it to 2–32.
 
 ```bash
+PROMPTS="$RUN/eval-requests.jsonl"
 python -m linear_spec.eval.sweep \
   --target "$MODEL" --draft "$DRAFT" --token-rank "$TOKEN_RANK" \
   --workload "qa:short:$PROMPTS" --methods plain linearspec \
@@ -139,9 +146,70 @@ Inspect `$RUN/sweep/manifest.json`. To [run the comparison](docs/sweep.md#first-
 - **Benchmark locally:** [Data adapters](docs/benchmark_data.md) · [Workloads](docs/workloads.md) · [Paired runs](docs/paired_runs.md) · [Answer scoring](docs/scoring.md)
 - **Serve concurrent requests:** [GPU checks](docs/gpu_checks.md) · [Batched LinearSpec](docs/batched_gdn.md) · [Images](docs/batched_mm.md) · [Baselines](docs/batched_baselines.md) · [Memory policy](docs/memory_policy.md)
 
+<details>
+<summary><strong>Repository structure</strong></summary>
+
+```text
+LinearSpec/
+├── configs/e3/          Training recipes and architecture controls
+├── examples/            CPU demos and local training examples
+├── src/linear_spec/
+│   ├── data/            Prompt preparation, filtering and capture
+│   ├── target_model/    Checkpoint loading and state reconstruction
+│   ├── models/          Target-layer continuations and context lookups
+│   ├── ops/             Reference GDN block operations
+│   ├── speculators_ext/ Draft model, training loop and losses
+│   ├── runtime/         Reference decoder, SGLang worker and CUDA kernels
+│   └── eval/            Acceptance, benchmarking, sweeps and scoring
+├── scripts/             Training, evaluation and GPU checks
+├── tests/               Unit and integration tests
+└── docs/                Guides and paper-to-code references
+```
+
+</details>
+
+## FAQ
+
+<details>
+<summary><strong>Are pretrained checkpoints available?</strong></summary>
+
+No. The [CPU examples](docs/quickstart.md) need no weights. For real generation, supply a local target and [train a matching draft](docs/single_gpu.md). The tiny CPU verifier does not include a tokenizer.
+
+</details>
+
+<details>
+<summary><strong>Which models and GPUs can I use?</strong></summary>
+
+The [recipes](#supported-models) cover dense Qwen3.5-2B, 4B and 9B. The persistent serving head targets a full A100. The experimental H100 96 GB path requires an explicit opt-in and a 4B target. Check the [hardware matrix](docs/inference.md#linearspec-serving-hardware) before using batched drafting.
+
+</details>
+
+<details>
+<summary><strong>Can I run LinearSpec without SGLang?</strong></summary>
+
+Yes. Use the [PyTorch reference decoder](docs/reference.md) for greedy text generation and token agreement. It recomputes the prefix, so its timing is not comparable to the fused serving path. The `torch` head in the SGLang launcher is a different option and still requires SGLang.
+
+</details>
+
+<details>
+<summary><strong>How can I reproduce the paper's results?</strong></summary>
+
+Use the [paper recipe](docs/paper_training_recipe.md) and [experiment map](docs/reproduction.md) to measure new drafts on your own data. The exact checkpoints, splits and distributed training setup are not included. For each comparison, match the target, prompts, generation limits and concurrency across methods.
+
+</details>
+
+<details>
+<summary><strong>Why does LinearSpec need no draft KV cache?</strong></summary>
+
+Each round starts from committed target states and reads the target's attention cache in place. Longer prompts still increase attention and lookup work. SGLang can also reserve an unused initialization pool; the [optional memory policy](docs/memory_policy.md) skips it.
+
+</details>
+
 ## Acknowledgements
 
-We thank the teams behind Qwen3.5, PyTorch, Transformers, Speculators, Flash Linear Attention and SGLang. Our comparisons build on DFlash and DSpark. See the [third-party notices](THIRD_PARTY_NOTICES.md) for the SGLang code adapted here.
+LinearSpec builds on [Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-4B), [PyTorch](https://pytorch.org), [Transformers](https://huggingface.co/docs/transformers/index), [Speculators](https://github.com/vllm-project/speculators), [Flash Linear Attention](https://github.com/fla-org/flash-linear-attention) and [SGLang](https://docs.sglang.io). We thank their contributors. See the [third-party notices](THIRD_PARTY_NOTICES.md) for the SGLang code adapted here.
+
+Our comparisons use a retrained [DFlash](https://arxiv.org/abs/2602.06036) and our reimplementation of [DSpark](https://arxiv.org/abs/2607.05147). [Baseline details](docs/inference.md#optional-comparisons) explain how they run in this repository.
 
 ## Citation
 

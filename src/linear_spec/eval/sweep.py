@@ -60,7 +60,8 @@ def parser() -> argparse.ArgumentParser:
         required=True,
         type=_workload,
         metavar="TASK:LENGTH:FILE",
-        help="Repeat for each labeled set of rendered prompts",
+        help="JSONL with rendered text or prompt-only input_ids, not conversations. "
+        "Repeat for each labeled workload.",
     )
     p.add_argument(
         "--output", type=Path, required=True, help="New directory outside the checkout"
@@ -218,6 +219,19 @@ def _load(w: Workload, a: argparse.Namespace) -> tuple[Row, list[Job]]:
         if type(key) not in (str, int) or not str(key).strip() or str(key) in seen:
             raise ValueError("Expected unique, nonempty string or integer request ids")
         seen.add(str(key))
+        # Only the standalone benchmark client accepts a tokenizer. Keep the
+        # sweep's plan and live runs on the same pre-rendered inputs.
+        if "conversations" in row or ("text" in row) == ("input_ids" in row):
+            hint = (
+                " Render conversations with the target chat template first and use "
+                "eval-requests.jsonl (docs/training_walkthrough.md, step 10)."
+                if "conversations" in row
+                else " See docs/sweep.md for the JSONL format."
+            )
+            raise ValueError(
+                f"{w.task}:{w.length} request {i + 1}: sweep requires exactly one "
+                f"of rendered text or prompt-only input_ids.{hint}"
+            )
         body = benchmark.request_body(row, a.max_new)
         if body.get("image_data") and not a.multimodal:
             raise ValueError("Inline images require --multimodal")

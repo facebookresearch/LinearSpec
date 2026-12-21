@@ -88,9 +88,23 @@ python -m linear_spec.eval.sweep \
 
 ## Inputs and safety checks
 
-- Supply prompt-only `input_ids` or rendered `text` (optionally with inline
-  `image_data`), not conversations, captures or references. Use the target's
-  tokenizer revision. Within each file, use distinct requests and unique
+Use **`eval-requests.jsonl`**, not `eval-prompts.jsonl`. Each line must contain
+one request with exactly one of `text` (the final prompt string) or `input_ids`
+(prompt tokens only). Do not include responses or `loss_mask`. For example:
+
+```jsonl
+{"id":"qa-1","text":"The first five prime numbers are","max_new":32}
+```
+
+For chat, [render the conversations once](training_walkthrough.md#10-benchmark-held-out-requests)
+with the target's tokenizer in the training environment. Pass the resulting
+`eval-requests.jsonl` to every method. The [standalone client](inference.md#3-measure-served-acceptance-and-speed)
+can render `conversations` via `--tokenizer`; `eval.sweep` cannot. The sweep
+checks the same format during `--plan-only` and live runs. A diagnostic such as
+`qa:short request 2` refers to the second nonblank JSONL request in that workload.
+
+- Use the target's tokenizer revision. For images, supply rendered `text` and
+  inline `image_data` with `--multimodal`. Within each file, use distinct requests and unique
   string or integer IDs; omitted IDs default to row indices. Each file needs
   at least as many distinct requests as the largest concurrency. Use `--runs`
   to repeat a workload rather than duplicating rows.

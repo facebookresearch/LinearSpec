@@ -1,43 +1,50 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="534" viewBox="0 0 1120 534" role="img" aria-labelledby="title desc">
-  <title id="title">Long-text decode speed of LinearSpec relative to DFlash</title>
-  <desc id="desc">Qwen3.5, 60 prompts per length without synthetic retrieval. From 8K to 128K the 2B gain goes from −1.1% to +26.3%, 4B from +1.9% to +15.7%, and 9B from +0.9% to +19.6%. Decode speed excludes prefill.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="485" viewBox="0 0 1120 485" role="img" aria-labelledby="title desc">
+  <title id="title">LinearSpec decode speed relative to DFlash, by context length</title>
+  <desc id="desc">Three panels share a percentage scale. From 8K to 128K the gain rises from −1.1% to +26.3% for Qwen3.5-2B, from +1.9% to +15.7% for 4B, and from +0.9% to +19.6% for 9B. Each length uses 60 long-text prompts without synthetic retrieval.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, 'Liberation Sans', sans-serif; fill: #17283f; }
-    .title { font-size: 36px; font-weight: 700; }
-    .note { font-size: 27px; fill: #475b73; }
-    .axis { font-size: 26px; fill: #465a71; }
-    .end { font-weight: 700; font-size: 30px; }
-    .series { stroke-width: 5.5; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+    text { font-family: Arial, 'Liberation Sans', sans-serif; fill: #17283e; }
+    .title { font-size: 31px; font-weight: 700; }
+    .axis { font-size: 20px; fill: #495b70; }
+    .model { font-size: 24px; font-weight: 600; }
+    .value { font-size: 25px; font-weight: 700; }
+    .series { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .blue { fill: #105cb7; }
   </style>
-  <rect width="1120" height="534" rx="16" fill="#fff"/>
-  <text x="35" y="52" class="title">Long-text decode speed vs. DFlash</text>
-  <text x="35" y="86" class="note">Qwen3.5 · 60 prompts per length · no synthetic retrieval</text>
-  <g class="axis" text-anchor="end">
-    <text x="122" y="122">+30%</text><text x="122" y="226">+20%</text>
-    <text x="122" y="330">+10%</text><text x="122" y="434">0%</text>
+  <rect width="1120" height="485" fill="white"/>
+  <text x="30" y="43" class="title">Long-text decode speed vs. DFlash</text>
+  <text x="1090" y="42" class="axis" text-anchor="end">60 prompts per length · no synthetic retrieval</text>
+  <path d="M30 65H1090" stroke="#dbe3ed" stroke-width="1.5"/>
+  <g text-anchor="middle" class="model">
+    <text x="243" y="105">Qwen3.5-2B</text><text x="585" y="105" class="blue" font-weight="700">Qwen3.5-4B</text><text x="927" y="105">Qwen3.5-9B</text>
   </g>
-  <path d="M144 112h715M144 216h715M144 320h715" stroke="#e0e7ef" stroke-width="2"/>
-  <path d="M144 424h715" stroke="#889ab0" stroke-width="2.5"/>
-  <g stroke="#e1e8ef" stroke-width="1.5" stroke-dasharray="5 6">
-    <path d="M178 112V461M342 112V461M506 112V461M670 112V461M834 112V461"/>
+  <g fill="#f1f5fa"><rect x="350" y="126" width="58" height="320"/><rect x="692" y="126" width="58" height="320" fill="#e7f2ff"/><rect x="1034" y="126" width="58" height="320"/></g>
+  <g class="axis" text-anchor="end"><text x="71" y="145">+30%</text><text x="71" y="239">+20%</text><text x="71" y="333">+10%</text><text x="71" y="427">0%</text></g>
+  <g fill="none" stroke="#d9e1eb" stroke-width="1.6">
+    <path d="M87 138H401M429 138H743M771 138H1085M87 232H401M429 232H743M771 232H1085M87 326H401M429 326H743M771 326H1085"/>
+    <path d="M87 420H401M429 420H743M771 420H1085" stroke="#8595aa" stroke-width="2"/>
   </g>
-  <!-- Table 16, no synthetic retrieval. Each x step doubles the context; y = 424 - 10.4 * percent. -->
-  <polyline id="qwen-2b" class="series" points="178,435.44 342,311.68 506,283.6 670,260.72 834,150.48" stroke="#1469c9"/>
-  <polyline id="qwen-4b" class="series" points="178,404.24 342,364.72 506,351.2 670,283.6 834,260.72" stroke="#7046a6" stroke-dasharray="13 8"/>
-  <polyline id="qwen-9b" class="series" points="178,414.64 342,370.96 506,330.4 670,318.96 834,220.16" stroke="#187463" stroke-dasharray="3 9"/>
-  <g fill="#1469c9" stroke="white" stroke-width="2.5">
-    <circle cx="178" cy="435.44" r="9"/><circle cx="342" cy="311.68" r="9"/><circle cx="506" cy="283.6" r="9"/><circle cx="670" cy="260.72" r="9"/><circle cx="834" cy="150.48" r="9"/>
+  <!-- Table 16 excludes synthetic retrieval. Equal scales: x advances 68 for each doubling, y = 420 - 9.4 * gain (%). -->
+  <g id="model-2b">
+    <polyline id="qwen-2b" class="series" points="107,430.34 175,318.48 243,293.1 311,272.42 379,172.78" stroke="#624493" stroke-width="4.3"/>
+    <g stroke="#624493" stroke-width="3" fill="#fff"><circle cx="107" cy="430.34" r="5.5"/><circle cx="175" cy="318.48" r="5.5"/><circle cx="243" cy="293.1" r="5.5"/><circle cx="311" cy="272.42" r="5.5"/><circle cx="379" cy="172.78" r="7.5" fill="#624493"/></g>
+    <text x="391" y="157" class="value" text-anchor="end" style="fill:#624493">+26.3%</text>
+    <text x="144" y="406" class="axis" style="fill:#624493">−1.1%</text>
   </g>
-  <g fill="white" stroke="#7046a6" stroke-width="4">
-    <rect x="171" y="397.24" width="14" height="14"/><rect x="335" y="357.72" width="14" height="14"/><rect x="499" y="344.2" width="14" height="14"/><rect x="663" y="276.6" width="14" height="14"/><rect x="827" y="253.72" width="14" height="14"/>
+  <g id="model-4b">
+    <polyline id="qwen-4b" class="series" points="449,402.14 517,366.42 585,354.2 653,293.1 721,272.42" stroke="#176aca" stroke-width="6.3"/>
+    <g fill="#176aca" stroke="white" stroke-width="2.5"><circle cx="449" cy="402.14" r="7"/><circle cx="517" cy="366.42" r="7"/><circle cx="585" cy="354.2" r="7"/><circle cx="653" cy="293.1" r="7"/><circle cx="721" cy="272.42" r="10"/></g>
+    <text x="733" y="256" class="value blue" text-anchor="end">+15.7%</text>
+    <text x="433" y="362" class="axis blue">+1.9%</text>
   </g>
-  <g fill="#187463" stroke="white" stroke-width="1.5">
-    <path d="M178 405.64l10 9-10 9-10-9zM342 361.96l10 9-10 9-10-9zM506 321.4l10 9-10 9-10-9zM670 309.96l10 9-10 9-10-9zM834 211.16l10 9-10 9-10-9z"/>
+  <g id="model-9b">
+    <polyline id="qwen-9b" class="series" points="791,411.54 859,372.06 927,335.4 995,325.06 1063,235.76" stroke="#187463" stroke-width="4.3"/>
+    <g stroke="#187463" stroke-width="3" fill="white"><circle cx="791" cy="411.54" r="5.5"/><circle cx="859" cy="372.06" r="5.5"/><circle cx="927" cy="335.4" r="5.5"/><circle cx="995" cy="325.06" r="5.5"/><circle cx="1063" cy="235.76" r="7.5" fill="#187463"/></g>
+    <text x="1075" y="216" class="value" text-anchor="end" style="fill:#146b5b">+19.6%</text>
+    <text x="775" y="368" class="axis" style="fill:#146b5b">+0.9%</text>
   </g>
-  <g class="end">
-    <text x="872" y="160" style="fill:#125caf">2B</text><text x="1086" y="160" text-anchor="end" style="fill:#125caf">+26.3%</text>
-    <text x="872" y="230" style="fill:#146b5b">9B</text><text x="1086" y="230" text-anchor="end" style="fill:#146b5b">+19.6%</text>
-    <text x="872" y="274" style="fill:#7046a6">4B</text><text x="1086" y="274" text-anchor="end" style="fill:#7046a6">+15.7%</text>
+  <g class="axis" text-anchor="middle">
+    <text x="107" y="464">8K</text><text x="175" y="464">16K</text><text x="243" y="464">32K</text><text x="311" y="464">64K</text><text x="379" y="464" font-weight="700">128K</text>
+    <text x="449" y="464">8K</text><text x="517" y="464">16K</text><text x="585" y="464">32K</text><text x="653" y="464">64K</text><text x="721" y="464" font-weight="700">128K</text>
+    <text x="791" y="464">8K</text><text x="859" y="464">16K</text><text x="927" y="464">32K</text><text x="995" y="464">64K</text><text x="1063" y="464" font-weight="700">128K</text>
   </g>
-  <g text-anchor="middle" class="axis"><text x="178" y="499">8K</text><text x="342" y="499">16K</text><text x="506" y="499">32K</text><text x="670" y="499">64K</text><text x="834" y="499">128K</text></g>
 </svg>
