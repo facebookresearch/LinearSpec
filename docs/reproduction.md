@@ -8,7 +8,7 @@ For the exact settings and known differences, see the [paper training recipe](pa
 
 | Paper result | What you can run | What the release does not reproduce |
 | --- | --- | --- |
-| Table 2: short and long text | [Train a draft](training.md), [prepare local sources](benchmark_data.md), [build matched prompts](workloads.md) and [measure served acceptance and decode speed](paired_runs.md). Compare against `plain` for autoregressive speedup and `dflash` for the relative gain over DFlash. | The exact prompt mix, trained weights and timing runs. The [README table](../README.md#results-from-the-paper) separates results with and without synthetic retrieval. |
+| Table 2: short and long text | [Train a draft](training.md), [prepare local sources](benchmark_data.md), [build matched prompts](workloads.md) and [measure served acceptance and decode speed](paired_runs.md). Compare against `plain` for autoregressive speedup and `dflash` for the relative gain over DFlash. | The exact prompt mix, trained weights and timing runs. The [long-text table](#long-text-by-target-size) separates results with and without synthetic retrieval. |
 | Table 2: images and long multimodal inputs | [Capture local image examples](multimodal.md#experimental-capture-an-image-conditioned-response) and benchmark ordered image prompts with `--multimodal`. The [synthetic examples](multimodal.md#generate-synthetic-workloads) can exercise multi-page inputs. | The original document and video suite. Synthetic charts and pages are not substitutes for the reported benchmarks. |
 | Table 3: other drafters | [Train matched baselines](training.md#choose-a-recipe-and-capture-the-right-layers) and [convert them for serving](inference.md#optional-comparisons). Use `dflash` and `dspark` for the fused baselines. `stock-dflash` is a separate control. | The additional drafter variants outside these recipes. DSpark here is our reimplementation. |
 | Table 4: memory reads | [Run paired interventions](ablations.md#table-4-paired-offline-measurements) on fixed captures: zero or swap recurrent states, window attention and successor reads, or remove image KV rows. Also [swap recurrent reads during live decoding](ablations.md#table-4-live-state-swap). | Offline acceptance is not served AL. The live protocol needs your own pairs and does not reproduce the historical GPU assignments. |
@@ -18,13 +18,29 @@ For the exact settings and known differences, see the [paper training recipe](pa
 
 ## Reading the figures and tables
 
-The [README figures](../README.md) are redrawings of [Figure 1](https://arxiv.org/pdf/2612.02985#page=1) and [Figure 2](https://arxiv.org/pdf/2612.02985#page=3). The input icons are illustrative. The following distinctions matter when comparing a local run with the paper:
+![A hybrid VLM exposes its states and KV cache to LinearSpec. The lower panels show the two document tasks separately and compare acceptance length across four context lengths.](assets/performance.svg)
+
+[Enlarge the diagram](assets/performance.svg) · [Original Figure 1](https://arxiv.org/pdf/2612.02985#page=1) · [Figure 2 and source code](method.md#follow-figure-2-in-the-implementation)
+
+The page and video icons above are illustrations. The [README chart](../README.md#results-from-the-paper) instead compares three workloads side by side. Its dots and triangles are the point estimates from [Table 11](https://arxiv.org/pdf/2612.02985#page=21). The horizontal lines are 95% paired bootstrap intervals over prompts; zero means equal decode speed. The short-text estimate against DFlash is +0.6% (−1.7% to +2.9%), so that comparison does not establish a win.
 
 - **Figure 1(b), decode speed:** the headline gains (+17.1% over DFlash and +8.6% over DSpark) pool 100 document QA and 60 GovReport requests. They are not arithmetic means of the bars. [Table 11](https://arxiv.org/pdf/2612.02985#page=21) gives 95% confidence intervals for each comparison. The pooled intervals exclude zero; the document QA interval against DSpark alone includes zero. Table 2's long multimodal total adds 56 subtitled video requests for 4B. The release accepts ordered images, not the original video benchmark.
 - **Figure 1(c), acceptance length:** a separate analysis uses 32 multi-page prompts per length. The y-axis counts committed tokens per verification round (acceptance length, AL), not tokens per second. At 128K, the relative AL gains are 19.4% over DFlash and 12.2% over DSpark. Those percentages are not speedups.
 - **Figure 2:** for a worked example and links to each of the five operations, see [one decoding round](method.md#follow-figure-2-in-the-implementation). The figure describes the 4B target. The 2B target uses different layer indices.
 - **DSpark (Appendix B and [Table 10](https://arxiv.org/pdf/2612.02985#page=20)):** the 65,536-token frequency subset applies to LinearSpec's learned serving bias. For DSpark, follow the [implementation description](https://arxiv.org/pdf/2612.02985#page=21), not the shared-subset wording. The [fused DSpark head](../src/linear_spec/runtime/fast_dspark_batched.py) uses full BF16 weight tables and up to 512 candidates per step: the 256 highest-scoring base tokens plus 256 recent token IDs, deduplicated. Do not apply LinearSpec's ranking file to DSpark.
 - **Table 4:** the general caption says the pointer is disabled. For the two-request recurrent-state swap, keep the pointer **on in both arms** to match the reported experiment. Use **off** for the other interventions. See the [ablation protocol](ablations.md#table-4-paired-offline-measurements).
+
+### Long text by target size
+
+Relative decode speed of LinearSpec vs. retrained DFlash, excluding prefill. The first three columns use 70 prompts per length, including synthetic retrieval. The last column uses the 60 remaining prompts at 128K.
+
+| Target | 8K | 32K | 128K | 128K without synthetic retrieval |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-2B | +1.3% | +21.7% | +45.6% | +26.3% |
+| Qwen3.5-4B | +4.2% | +14.7% | +28.7% | +15.7% |
+| Qwen3.5-9B | +2.3% | +16.1% | +32.1% | +19.6% |
+
+[Table 2: all targets](https://arxiv.org/pdf/2612.02985#page=5) · [Table 11: confidence intervals](https://arxiv.org/pdf/2612.02985#page=21) · [Table 16: retrieval breakdown](https://arxiv.org/pdf/2612.02985#page=25)
 
 ### Cache capacity and concurrent requests
 
