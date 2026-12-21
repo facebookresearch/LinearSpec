@@ -30,10 +30,14 @@ from __future__ import annotations
 import logging
 import os
 import time
-from typing import Any
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import Tensor
+
+if TYPE_CHECKING:
+    from .sglang_gdnb import BatchedGDNDrafter
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +54,8 @@ class SGLangGDNDrafter:
     _mdelta_host = 0
     tok_hist: Tensor | None = None
     ptr_loop: Any = None
+    batched: BatchedGDNDrafter | None = None
+    batch_max = 0
 
     def __init__(self, ckpt: str, max_context: int) -> None:
         from . import sglang_gdn_kernels as pk
@@ -61,6 +67,11 @@ class SGLangGDNDrafter:
         if backend not in ("persistent", "torch"):
             raise ValueError("Resolve the head backend with linear_spec.runtime.serve")
         self.torch_head = backend == "torch"
+        self.max_context = max_context
+        if os.environ.get("LINEAR_SPEC_BATCHED") == "1":
+            from .sglang_gdnb import batch_limit
+
+            self.batch_max = batch_limit(max_context, backend)
         logger.info("LinearSpec pointer head: %s", backend)
         self.model = model = load_draft(ckpt, os.environ["LINEAR_SPEC_TARGET"]).cuda()
         self.fast = LiftPass(model)
@@ -109,6 +120,12 @@ class SGLangGDNDrafter:
         )
 
     def attach(self, model_runner: Any) -> None:
+        if self.batched is not None:
+            raise RuntimeError("Cannot rebind a batched drafter to different pools")
+        if self.batch_max:
+            from .sglang_gdnb import check_runner
+
+            check_runner(self, model_runner)
         r2t_pool = model_runner.req_to_token_pool
         kv_pool = model_runner.token_to_kv_pool
         mp = r2t_pool.mamba_pool
@@ -157,6 +174,9 @@ class SGLangGDNDrafter:
             self.tok_hist = torch.zeros(
                 r2t.shape[0], r2t.shape[1] + 2 * BLOCK, device=dev, dtype=torch.int32
             )
+            if self.batch_max:
+                # The batched preflight rejects gaps in a committed prefix.
+                self.tok_hist.fill_(-1)
             self.ar17 = torch.arange(BLOCK + 1, device=dev)
             layer = int(self.model.config.markov_pointer_layer)
             vbuf = kv_pool.get_value_buffer(layer)
@@ -178,6 +198,10 @@ class SGLangGDNDrafter:
             m: (kv_pool.get_key_buffer(m), kv_pool.get_value_buffer(m)) for m in fast.kv
         }
         self.inv_freq = next(g for kind, _, g in fast.top if kind == "attn").inv_freq
+        if self.batch_max:
+            from .sglang_gdnb import BatchedGDNDrafter
+
+            self.batched = BatchedGDNDrafter(self, self.batch_max)
         logger.info(
             "LinearSpec GDN drafter: entry lift, K/V rows of layers %s at T - 1 from the "
             "KV pool (un-rotated over %d dims), conv rows of layers %s",
@@ -263,21 +287,28 @@ class SGLangGDNDrafter:
         self.t32.fill_(1)  # The first bigram requires a nonempty prefix.
         for b in self.buckets:
             fn = self.body(b)
-            fn()
-            if not graphs:
-                continue
-            side = torch.cuda.Stream()
-            side.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(side):
-                for _ in range(2):
-                    fn()
-            torch.cuda.current_stream().wait_stream(side)
-            torch.cuda.synchronize()
+            with (
+                self.batched.warmup_single()
+                if self.batched is not None
+                else nullcontext()
+            ):
+                fn()
+                if not graphs:
+                    continue
+                side = torch.cuda.Stream()
+                side.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(side):
+                    for _ in range(2):
+                        fn()
+                torch.cuda.current_stream().wait_stream(side)
+                torch.cuda.synchronize()
             g = torch.cuda.CUDAGraph()
             with torch.cuda.graph(g, pool=pool):
                 fn()
             torch.cuda.synchronize()
             self.graphs[b] = g
+        if self.batched is not None:
+            self.batched.capture(graphs=graphs)
         logger.info(
             "LinearSpec GDN drafter: %d graphs (buckets %s) in %.1f s",
             len(self.graphs),
@@ -305,8 +336,23 @@ class SGLangGDNDrafter:
             if getattr(batch, "req_pool_indices_cpu", None) is not None
             else batch.req_pool_indices
         ).tolist()
+        if self.batch_max and (
+            len(set(rows)) != len(rows)
+            or len(rows) != len(batch.prefix_lens)
+            or len(rows) != len(batch.extend_lens)
+            or sum(batch.extend_lens) != ids.numel()
+        ):
+            raise ValueError("Invalid LinearSpec prefill rows or lengths")
         off = 0
         for r, p, n in zip(rows, batch.prefix_lens, batch.extend_lens):
+            if self.batch_max:
+                if not (
+                    0 <= r < self.tok_hist.shape[0] and 0 <= p <= p + n <= self.r2t_w
+                ):
+                    raise ValueError("LinearSpec prefill exceeds the request table")
+                if p == 0:
+                    # A reused request row must not inherit an old prompt.
+                    self.tok_hist[r].fill_(-1)
             self.tok_hist[r, p : p + n].copy_(ids[off : off + n])
             off += n
 
@@ -341,14 +387,74 @@ class SGLangGDNDrafter:
     ) -> None:
         """Drafts for each request into ``out [bs, 15]``; ``deltas``: the
         requests' M-RoPE position deltas (``LINEAR_SPEC_MROPE=1``; None = all 0)."""
+        if self.batch_max:
+            if self.batched is None:
+                raise RuntimeError(
+                    "Attach the batched LinearSpec drafter before decoding"
+                )
+            self.batched.draft(
+                prefix_lens,
+                bonus,
+                req_pool_indices,
+                mamba_indices,
+                t_upper,
+                out,
+                deltas,
+            )
+            return
         for i in range(out.shape[0]):
-            self.t32.copy_(prefix_lens[i : i + 1])
-            self.anchor.copy_(bonus[i : i + 1])
-            self.ridx.copy_(req_pool_indices[i : i + 1])
-            self.midx.copy_(mamba_indices[i : i + 1])
-            self.set_delta(deltas[i] if deltas is not None else 0)
-            self.run(t_upper[i])
-            out[i].copy_(self.out[: out.shape[1]])
+            self._draft_single(
+                prefix_lens[i : i + 1],
+                bonus[i : i + 1],
+                req_pool_indices[i : i + 1],
+                mamba_indices[i : i + 1],
+                t_upper[i],
+                out[i],
+                deltas[i] if deltas is not None else 0,
+            )
+
+    def check_decode_rows(self, rows: Tensor, lengths: Tensor) -> None:
+        """Validate live row addresses before the scheduler's unchecked gather."""
+        if (
+            rows.shape != lengths.shape
+            or rows.ndim != 1
+            or not 1 <= rows.numel() <= self.batch_max
+            or rows.dtype not in (torch.int32, torch.int64)
+            or lengths.dtype not in (torch.int32, torch.int64)
+            or rows.device != self.tok_hist.device
+            or lengths.device != self.tok_hist.device
+        ):
+            raise ValueError("Expected one request row and length per live draft")
+        # Enqueue on the decode stream, before either request-table lookup.
+        # These are engine invariants, not recoverable per-request errors.
+        in_range = (
+            (rows >= 0)
+            & (rows < self.tok_hist.shape[0])
+            & (lengths > 0)
+            & (lengths <= self.r2t_w - BLOCK)
+            & (lengths <= self.max_context)
+        )
+        torch._assert_async(
+            in_range.all(), "Invalid batched decode row or reservation length"
+        )
+
+    def _draft_single(
+        self,
+        prefix: Tensor,
+        bonus: Tensor,
+        ridx: Tensor,
+        midx: Tensor,
+        upper: int,
+        out: Tensor,
+        delta: int,
+    ) -> None:
+        self.t32.copy_(prefix)
+        self.anchor.copy_(bonus)
+        self.ridx.copy_(ridx)
+        self.midx.copy_(midx)
+        self.set_delta(delta)
+        self.run(upper)
+        out.copy_(self.out[: out.shape[0]])
 
     def set_delta(self, d: int) -> None:
         """Refill the device delta only when it changes (no per-cycle launch at batch 1)."""
@@ -503,6 +609,8 @@ def _make_worker_class(base: type) -> type:
             batch.seq_lens.record_stream(torch.cuda.current_stream())
             bs = len(batch.seq_lens)
             block_size = int(self.block_size)
+            if self._ls.batch_max:
+                self._ls.check_decode_rows(batch.req_pool_indices, batch.seq_lens)
             self._ensure_draft_block_buffers(bs)
             block_ids = self._draft_block_ids_buf[:bs]
             prefix_lens = batch.seq_lens

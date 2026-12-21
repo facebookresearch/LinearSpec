@@ -34,6 +34,10 @@ This repository adapts the research implementation for standalone use. You can t
 
 The [paper reproduction guide](docs/reproduction.md) maps Tables 2–5 to the available scripts. The [paper training recipe](docs/paper_training_recipe.md) separates the reported data mixture, sequence lengths and optimizer settings from the local examples.
 
+- **Explore the model:** [intervene on memory reads or train a design control](docs/ablations.md). These are different experiments: turning off a trained pointer does not produce a draft trained without it.
+- **Measure concurrency:** opt in to [batched LinearSpec](docs/batched_gdn.md) or [batched DFlash and DSpark](docs/batched_baselines.md) on a full SM80 GPU with a dense Qwen3.5-4B text target. The default remains per-request drafting.
+- **Measure quality:** [score saved completions](docs/scoring.md) against a separate answer file. Task scores, exact token agreement and decoding speed answer different questions.
+
 ## Quick start
 
 Run from the repository root on Linux with Python 3.12. The first two examples need neither a GPU nor a model download.

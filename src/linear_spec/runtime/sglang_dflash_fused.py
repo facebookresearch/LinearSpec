@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +15,18 @@ from torch import Tensor
 
 logger = logging.getLogger(__name__)
 NCTX = 256
+
+
+def _batch_limit() -> int:
+    if os.environ.get("LINEAR_SPEC_BATCHED") == "1":
+        try:
+            limit = int(os.environ["LINEAR_SPEC_BATCH_MAX"])
+        except (KeyError, ValueError):
+            limit = 0
+        if limit not in (2, 4, 8, 16, 32):
+            raise ValueError("LINEAR_SPEC_BATCH_MAX must be 2, 4, 8, 16 or 32")
+        return limit
+    return 1
 
 
 class DFlashFusedRuntime:
@@ -41,6 +54,10 @@ class DFlashFusedRuntime:
         model = worker.draft_model
         self.block = int(model.block_size)
         self.head = os.environ.get("LINEAR_SPEC_DFLASH_HEAD", "full")
+        self.max_b = _batch_limit()
+        self._logged_multi_request = False
+        if self.max_b > 1 and self.head not in ("full", "dspark"):
+            raise NotImplementedError("batched drafts require the full or DSpark head")
         self.fast = FastPagedDFlash(model, embed[:vocab], lm_w)
         self.layer_ids = [lay.layer_id for lay in self.fast.fd.layers]
         cap = max(int(getattr(runner, "max_running_requests", 0) or 0), 256)
@@ -133,7 +150,47 @@ class DFlashFusedRuntime:
         self.g_pos = torch.zeros(c, dtype=torch.long, device=dev)
         self.g_out = torch.zeros(c - 1, dtype=torch.long, device=dev)
         self.g_ctx = torch.zeros(NCTX, dtype=torch.int32, device=dev)
+        if self.max_b > 1:
+            self._build_b()
         self.g_ready = True
+
+    def _build_b(self) -> None:
+        # Allocate after the worker sizes its KV pools. Both paths share weights.
+        from .fast_paged_dflash_b import FastPagedDFlashB
+
+        dev, c, mb = self.device, self.block, self.max_b
+        self.fast_b = FastPagedDFlashB(self.fast, mb)
+        if self.head == "dspark":
+            from .fast_dspark_batched import VanillaChainB
+
+            self.chain_b = VanillaChainB(
+                self.chain.w1, self.chain.w2, c, mb, n_ctx=NCTX, device=dev
+            )
+        self.b_ids = torch.zeros(mb, c, dtype=torch.long, device=dev)
+        self.b_req = torch.zeros(mb, dtype=torch.long, device=dev)
+        self.b_t = torch.ones(mb, dtype=torch.int32, device=dev)
+        self.b_pos = torch.zeros(mb, c, dtype=torch.long, device=dev)
+        self.b_out = torch.zeros(mb, c - 1, dtype=torch.long, device=dev)
+        self.graphs_b: dict[int, Any] = {}
+
+    def step_b(self, bs: int) -> None:
+        ids, req = self.b_ids[:bs], self.b_req[:bs]
+        lengths, pos = self.b_t[:bs], self.b_pos[:bs]
+        # The two baseline drafts use 1-D positions, also for multimodal inputs.
+        torch.add(self.g_arange[None, :], lengths[:, None], out=pos)
+        kp, vp = self.pools()
+        x, pending = self.fast_b.trunk(
+            ids.reshape(-1), pos.reshape(-1), kp, vp, self.req_to_token, req, lengths
+        )
+        _, logits, drafts = self.fast_b.head(x, pending)
+        if self.head == "dspark":
+            ring = self.id_ring.index_select(0, req)
+            ctx = torch.cat([ring[:, 1:], ids[:, :1].to(torch.int32)], dim=1)
+            self.chain_b.setup(logits.view(bs, self.block, -1), ctx)
+            tokens = self.chain_b.chain(ids[:, 0])
+        else:
+            tokens = drafts.view(bs, self.block)
+        self.b_out[:bs].copy_(tokens[:, 1:])
 
     def step(self) -> None:
         self.g_loc.copy_(self.req_to_token.index_select(0, self.g_req)[0])
@@ -153,39 +210,91 @@ class DFlashFusedRuntime:
             self.fast(self.g_ids, self.g_pos, kp, vp, self.g_loc, self.g_t)
         )
 
-    def capture(self) -> None:
-        if not self.g_ready:
-            self.build()
+    def _capture_graph(self, bs: int, pool: Any = None) -> torch.cuda.CUDAGraph:
+        step = self.step if bs == 1 else partial(self.step_b, bs)
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream), torch.inference_mode():
-            for _ in range(3):
-                self.step()
+            for _ in range(3 if bs == 1 else 2):
+                step()
         torch.cuda.current_stream().wait_stream(stream)
         torch.cuda.synchronize()
         graph = torch.cuda.CUDAGraph()
-        with torch.inference_mode(), torch.cuda.graph(graph):
-            self.step()
+        with torch.inference_mode(), torch.cuda.graph(graph, pool=pool):
+            step()
         torch.cuda.synchronize()
-        self.graph = graph
+        return graph
+
+    @torch.inference_mode()
+    def capture(self) -> None:
+        if not self.g_ready:
+            self.build()
+        self.graph = self._capture_graph(1)
         logger.info("LinearSpec fused DFlash: captured the batch-1 draft graph")
+        if self.max_b > 1:
+            # Only one graph runs at a time. Outputs live outside the shared pool.
+            pool = torch.cuda.graph_pool_handle()
+            self.b_ids.zero_()
+            self.b_req.zero_()
+            self.b_t.fill_(1)
+            for bs in range(self.max_b, 1, -1):
+                self.graphs_b[bs] = self._capture_graph(bs, pool)
+            logger.info(
+                "Captured fused %s draft graphs for B=2..%d", self.head, self.max_b
+            )
 
     @torch.inference_mode()
     def draft(self, forward_batch: Any) -> Any:
+        bs, c = int(forward_batch.batch_size), self.block
+        if self.max_b > 1 and not 1 <= bs <= self.max_b:
+            raise ValueError(
+                f"Fused draft batch size {bs} outside 1..{self.max_b}; "
+                "check LINEAR_SPEC_BATCH_MAX"
+            )
+        req, lengths = forward_batch.req_pool_indices, forward_batch.seq_lens
+        if self.max_b > 1 and (req.shape != (bs,) or lengths.shape != (bs,)):
+            raise ValueError("Expected one request index and sequence length per draft")
         if not self.g_ready:
             self.build()
-        bs, c = int(forward_batch.batch_size), self.block
         out = self.sampler.out[: bs * (c - 1)].view(bs, c - 1)
         ids = forward_batch.input_ids.view(bs, c)
-        for i in range(bs):
-            self.g_ids.copy_(ids[i])
-            self.g_req.copy_(forward_batch.req_pool_indices[i : i + 1])
-            self.g_t.copy_(forward_batch.seq_lens[i : i + 1])
+        if self.max_b == 1 or bs == 1:
+            # Without opt-in, retain the original per-request forward even if
+            # the server schedules concurrent requests.
+            if bs > 1 and not self._logged_multi_request:
+                logger.info(
+                    "LinearSpec fused %s: serial batch-one replay for B=%d (--batched disabled)",
+                    "DSpark" if self.head == "dspark" else "DFlash",
+                    bs,
+                )
+                self._logged_multi_request = True
+            for i in range(bs):
+                self.g_ids.copy_(ids[i])
+                self.g_req.copy_(req[i : i + 1])
+                self.g_t.copy_(lengths[i : i + 1])
+                if self.graph is not None:
+                    self.graph.replay()
+                else:
+                    self.step()
+                out[i].copy_(self.g_out)
+        else:
+            self.b_ids[:bs].copy_(ids)
+            self.b_req[:bs].copy_(req)
+            self.b_t[:bs].copy_(lengths)
             if self.graph is not None:
-                self.graph.replay()
+                self.graphs_b[bs].replay()
             else:
-                self.step()
-            out[i].copy_(self.g_out)
+                self.step_b(bs)
+            out.copy_(self.b_out[:bs])
+            if not self._logged_multi_request:
+                logger.info(
+                    "LinearSpec fused %s: first batched draft B=%d cap=%d mode=%s",
+                    "DSpark" if self.head == "dspark" else "DFlash",
+                    bs,
+                    self.max_b,
+                    "cuda_graph" if self.graph is not None else "eager",
+                )
+                self._logged_multi_request = True
         return SimpleNamespace(
             logits_output=SimpleNamespace(hidden_states=None), can_run_graph=True
         )

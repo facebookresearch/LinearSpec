@@ -59,6 +59,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--context-length", type=int, default=40960)
     p.add_argument("--mem-fraction-static", type=float, default=0.75)
     p.add_argument("--max-running-requests", type=int, default=1)
+    p.add_argument(
+        "--batched",
+        action="store_true",
+        help="Use the experimental 4B text draft kernels across requests on full SM80; "
+        "set --max-running-requests to 2–32. Off by default.",
+    )
     p.add_argument("--port", type=int, default=30000)
     p.add_argument(
         "--dry-run",
@@ -124,6 +130,48 @@ def _check_dspark(draft: Path, vocab: int) -> None:
                 raise ValueError(f"DSpark requires {key} with shape [{vocab}, 256]")
 
 
+def _batch_capacity(args: argparse.Namespace, target: dict[str, Any]) -> int:
+    """Keep the scheduler's limit independent of the largest graph bucket."""
+    if not args.batched:
+        return 1
+    if args.method not in ("linearspec", "dflash", "dspark"):
+        raise ValueError("--batched requires linearspec, dflash or dspark")
+    if args.multimodal:
+        raise ValueError(
+            "--batched supports text only; omit it for multimodal requests"
+        )
+    if args.context_length > 141312:
+        raise ValueError("--batched supports context lengths up to 141312")
+    if args.head_backend == "torch":
+        raise ValueError("--batched requires the persistent LinearSpec head")
+    limit = args.max_running_requests
+    if not 2 <= limit <= 32:
+        raise ValueError("--batched requires --max-running-requests between 2 and 32")
+    # The batched projection tiles, recurrent-state layout and copy heads are
+    # specific to the dense 4B target used for the concurrency experiments.
+    required = {
+        "hidden_size": 2560,
+        "intermediate_size": 9216,
+        "num_hidden_layers": 32,
+        "num_key_value_heads": 4,
+        "num_attention_heads": 16,
+        "head_dim": 256,
+        "linear_num_key_heads": 16,
+        "linear_num_value_heads": 32,
+        "linear_key_head_dim": 128,
+        "linear_value_head_dim": 128,
+        "linear_conv_kernel_dim": 4,
+        "vocab_size": 248320,
+    }
+    for key, expected in required.items():
+        if target.get(key) != expected:
+            raise ValueError(f"--batched requires dense Qwen3.5-4B ({key}={expected})")
+    rope = target.get("rope_parameters") or {}
+    if rope.get("rope_type") != "default" or rope.get("partial_rotary_factor") != 0.25:
+        raise ValueError("--batched expects default RoPE with 64 rotary dimensions")
+    return 1 << (limit - 1).bit_length()
+
+
 def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
     if not (1 <= args.port <= 65535 and 16 < args.context_length <= 262144 - 16):
         raise ValueError("Invalid server port or context length")
@@ -134,7 +182,10 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
     target_path, target = _model(args.target, "--target")
     validate_target(target)
     method = args.method
+    capacity = _batch_capacity(args, target)
     env = {
+        "LINEAR_SPEC_BATCHED": str(int(args.batched)),
+        "LINEAR_SPEC_BATCH_MAX": str(capacity),
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
         "LINEAR_SPEC_METHOD": method,
@@ -165,7 +216,9 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
         str(args.max_running_requests),
     ]
     if method == "linearspec":
-        env["LINEAR_SPEC_HEAD_BACKEND"] = args.head_backend
+        env["LINEAR_SPEC_HEAD_BACKEND"] = (
+            "persistent" if args.batched else args.head_backend
+        )
     elif args.head_backend != "auto":
         raise ValueError("Only LinearSpec supports --head-backend")
     if method != "linearspec" and (args.stub or args.token_rank):
@@ -196,6 +249,10 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
             raise ValueError("LinearSpec and target vocabularies differ")
         if cfg.get("block_size", 16) != 16:
             raise ValueError("LinearSpec requires block_size=16")
+        if args.batched and (
+            cfg.get("lag_heads", 4) != 4 or cfg.get("lag_topk", 8) != 8
+        ):
+            raise ValueError("--batched expects four top-8 lag heads")
         env.update(
             LINEAR_SPEC_GDN_CKPT=str(draft),
             LINEAR_SPEC_TOKEN_RANK=str(args.token_rank.resolve()),
@@ -207,6 +264,17 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
             draft, cfg = _model(args.stub, "--stub", stub_target=target)
         if STUB_MARKER in cfg:
             argv += ["--speculative-draft-load-format", "dummy"]
+    elif args.batched and any(
+        cfg.get(k) != n
+        for k, n in (
+            ("num_hidden_layers", 6),
+            ("intermediate_size", 9216),
+            ("head_dim", 128),
+            ("num_attention_heads", 32),
+            ("num_key_value_heads", 8),
+        )
+    ):
+        raise ValueError("--batched requires the six-layer 4B DFlash or DSpark recipe")
     elif method == "dspark":
         _check_dspark(draft, target["vocab_size"])
         env["LINEAR_SPEC_DSPARK_CKPT"] = str(draft)
@@ -288,7 +356,9 @@ def main() -> None:
             if args.dry_run:
                 print(json.dumps({"args": argv, "environment": env}, indent=2))
                 return
-            if args.method == "linearspec":
+            if args.batched:
+                _check_fused_device()
+            elif args.method == "linearspec":
                 env["LINEAR_SPEC_HEAD_BACKEND"] = select_head(args.head_backend)
         except (ValueError, OSError, KeyError) as exc:
             p.error(str(exc))

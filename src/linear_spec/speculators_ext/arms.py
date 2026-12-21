@@ -58,7 +58,8 @@ def config_for_arm(
 ) -> LinearSpecConfig:
     from ..target_model import checkpoint
 
-    recipes = json.loads(arms.read_text(encoding="utf-8"))["arms"]
+    manifest = json.loads(arms.read_text(encoding="utf-8"))
+    recipes = manifest["arms"]
     # A custom file can define its own recipe under a short name.
     explicit_alias = name in recipes and name in ARM_ALIASES
     for alias, key in ARM_ALIASES.items():
@@ -78,6 +79,10 @@ def config_for_arm(
     last = recipe["capture_ids"][-1]
     if last != depth - (1 if linear else 2):
         raise ValueError(f"Arm {name!r} does not match a {depth}-layer verifier")
+    # A size-specific ablation file can also restrict its custom arm names.
+    width = manifest.get("required_hidden_size")
+    if width is not None and text.get("hidden_size") != width:
+        raise ValueError(f"Arm {name!r} requires hidden_size={width}")
     if not explicit_alias:
         validate_arm_width(name, text)
 

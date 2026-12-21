@@ -82,7 +82,7 @@ python -m linear_spec.runtime.serve --method dspark --target "$MODEL" --draft "$
 python -m linear_spec.runtime.serve --method stock-dflash --target "$MODEL" --draft "$RUN/dflash-serve"
 ```
 
-`plain` is autoregressive decoding. `dflash` uses fused paged attention and the full greedy head. `dspark` adds a sequential vanilla Markov head, considering the top 256 base logits and the latest 256 context ids per step, deduplicated. `stock-dflash` leaves the draft forward unchanged. The paper's main DSpark comparisons used 2B and 4B. This release focuses on greedy chains: slot zero is the anchor and slots 1–15 are proposals. It does not implement the paper's tree, sampling or specialized batched-draft experiments.
+`plain` is autoregressive decoding. `dflash` uses fused paged attention and the full greedy head. `dspark` adds a sequential vanilla Markov head, considering the top 256 base logits and the latest 256 context ids per step, deduplicated. `stock-dflash` leaves the draft forward unchanged. The paper's main DSpark comparisons used 2B and 4B. **The 65,536-token frequency subset applies to LinearSpec, not the fused DSpark candidate chain.** DSpark keeps the full-vocabulary BF16 Markov matrices and indexes the rows for the dynamic candidates. No token ranking is passed to DSpark. This release focuses on greedy chains: slot zero is the anchor and slots 1–15 are proposals. Tree verification and stochastic sampling experiments are not implemented.
 
 ## 3. Measure served acceptance and speed
 
@@ -107,7 +107,9 @@ The client sends greedy streaming `/generate` requests only to `127.0.0.1`. Warm
 | `throughput_tok_s` | All completion tokens divided by measured wall time, including prefill, queuing and client overhead. Use this rate for concurrent requests. |
 | `mean_ttft_s` | Mean time from request submission to the first streamed token. |
 
-For concurrency, increase server `--max-running-requests` and client `--concurrency` together. The worker replays a batch-one graph per request; this is **not** the paper's batched concurrency implementation. For repeated, matched batch-one runs, compare equal sets of prompt ids and input lengths. Supply one file per run after each flag; the paired bootstrap resamples whole prompts across runs.
+For concurrency, increase server `--max-running-requests` and client `--concurrency` together. By default each request replays its own draft graph. On one full SM80 GPU (108 SMs), add `--batched --max-running-requests 4` on the server for the experimental dense 4B **text** kernels; send at least four distinct requests with `--concurrency 4`. Check the first live batched-draft log message, not just graph capture. See [LinearSpec](batched_gdn.md) and the [fused baselines](batched_baselines.md) for limits. The scheduler can form smaller batches. Report wall-clock throughput, not batch-one decode speed, under concurrent load.
+
+For repeated, matched batch-one runs, compare equal sets of prompt ids and input lengths. Supply one file per run after each flag; the paired bootstrap resamples whole prompts across runs.
 
 ```bash
 python scripts/eval/compare.py --baseline "$RUN/dflash-timing.jsonl" \

@@ -139,6 +139,7 @@ def lagged_read(
     rows: int,
     topk: int,
     scale: float,
+    window: int = 0,
 ) -> Tensor:
     """Row ``b`` of each block reads ``sum_i w_i v[p_i + b]``: ``p_i`` are the
     top-k context positions of the anchor's query (same document, before the
@@ -154,6 +155,9 @@ def lagged_read(
     valid = (pos[None] < anchors[:, None]) & (
         documents[None] == documents[anchors][:, None]
     )
+    if window:
+        # Select top-k *inside* the window. Successors only move forward.
+        valid = valid & (pos[None] >= anchors[:, None] - window)
     scores = scores.masked_fill(~valid[:, None], float("-inf"))
     top, idx = scores.topk(min(topk, t), dim=-1)
     heads = torch.arange(h, device=q.device)[None, :, None]
@@ -369,6 +373,7 @@ class AttentionContinuation(nn.Module):
         anchors: Tensor,
         documents: Tensor,
         block_positions: Tensor,
+        read_window: int = 0,
     ) -> Tensor:
         """The lag group's output ``[N * C, hidden]``: one query per head from
         the anchor row (whose token is known) over the context keys; block row
@@ -388,6 +393,7 @@ class AttentionContinuation(nn.Module):
             c,
             self.lag_topk,
             self.layer.self_attn.scaling,
+            window=read_window,
         )
         return self.lag_o(read.reshape(n * c, -1).to(self.lag_o.weight.dtype))
 
@@ -419,14 +425,31 @@ class AttentionContinuation(nn.Module):
         documents: Tensor,
         context_positions: Tensor,
         block_positions: Tensor,
+        *,
+        read_window: int = 0,
+        context_rows: Tensor | None = None,
     ) -> Tensor:
         """``x [N, C, hidden]`` block inputs; ``context [T, hidden]`` the layer's
         inputs at every context row; ``anchors [N]``; ``documents [T]``;
-        positions ``[T]`` and ``[N, C]``."""
+        positions ``[T]`` or ``[3, T]`` and ``[N, C]``. Offline context selection
+        affects both attention and the successor read, never the block itself."""
+        if context_rows is not None:
+            # Stable compaction: keep the keys' original rotary coordinates, but
+            # count successors and prefix lengths in the retained row order.
+            anchors = torch.searchsorted(context_rows, anchors)
+            context = context[context_rows]
+            documents = documents[context_rows]
+            context_positions = context_positions[..., context_rows]
         n, c, hidden = x.shape
         lay = self.layer
         h = x.reshape(n * c, hidden) + self._attend(
-            x, context, anchors, documents, context_positions, block_positions
+            x,
+            context,
+            anchors,
+            documents,
+            context_positions,
+            block_positions,
+            read_window,
         )
         h = h + lay.mlp(lay.post_attention_layernorm(h))
         return h.view(n, c, hidden)
@@ -439,8 +462,10 @@ class AttentionContinuation(nn.Module):
         documents: Tensor,
         context_positions: Tensor,
         block_positions: Tensor,
+        read_window: int = 0,
     ) -> Tensor:
         """The attention's (and lag group's) residual increment ``[N * C, hidden]``."""
+        window = read_window or self.window  # self.window alone does not limit lag.
         n, c, hidden = x.shape
         t = context.shape[0]
         lay = self.layer
@@ -454,11 +479,11 @@ class AttentionContinuation(nn.Module):
         if x.is_cuda and n * c >= 128 and t >= 128:
             args = (qb, kc, vc, kb, vb, anchors, documents, n)
             if self.compiled_attention and not torch.compiler.is_compiling():
-                out = compiled_context_block_flex(c, bidirectional, scale, self.window)(
+                out = compiled_context_block_flex(c, bidirectional, scale, window)(
                     *args
                 )
             else:
-                out = context_block_flex(*args, c, bidirectional, scale, self.window)
+                out = context_block_flex(*args, c, bidirectional, scale, window)
         else:  # flex attention has no CPU backward
             anchor_doc = documents[anchors]
 
@@ -469,8 +494,8 @@ class AttentionContinuation(nn.Module):
                     & (kv < anchors[blk])
                     & (documents[kv.clamp(max=t - 1)] == anchor_doc[blk])
                 )
-                if self.window > 0:
-                    ctx = ctx & (kv >= anchors[blk] - self.window)
+                if window > 0:
+                    ctx = ctx & (kv >= anchors[blk] - window)
                 own = kv - t
                 block = (kv >= t) & (own // c == blk)
                 return ctx | (block if bidirectional else block & (own % c <= q % c))
@@ -486,6 +511,12 @@ class AttentionContinuation(nn.Module):
         increment = lay.self_attn.o_proj(out)
         if self.lag_heads:
             increment = increment + self._lagged(
-                hb.view(n, c, hidden)[:, 0], kc, vc, anchors, documents, block_positions
+                hb.view(n, c, hidden)[:, 0],
+                kc,
+                vc,
+                anchors,
+                documents,
+                block_positions,
+                read_window,
             )
         return increment

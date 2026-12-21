@@ -3,9 +3,11 @@
 `linear_spec.eval.workloads` writes prompt-only JSONL for the
 [benchmark client](inference.md#3-measure-served-acceptance-and-speed). Use it
 to compare methods on the **same requests**, not to reconstruct the exact
-Table 2 evaluation set. It does not fetch datasets, run models, execute code
-from an input, or score answers. The only built-in task data are generated
-at run time by `retrieval`.
+Table 2 evaluation set. It does not fetch datasets, run models or execute code
+from an input. To measure task quality as well as speed, add `--references`
+when building a supported task, then [score saved completions](scoring.md).
+This writes a **separate, private** answer key; the prompt file and optional
+`--manifest` stay answer-key free. No answers are required by default.
 
 Run from the repository root. For text, use the [training or serving environment](setup.md)
 and a local copy of the **target tokenizer and chat template**. No weights are
@@ -25,7 +27,8 @@ export RUN="$(mktemp -d)"
 ```bash
 python -m linear_spec.eval.workloads retrieval --tokenizer "$MODEL" \
   --lengths 8K 32K 128K --count 2 --seed 7 \
-  --output "$RUN/retrieval.jsonl" --manifest "$RUN/retrieval.json"
+  --output "$RUN/retrieval.jsonl" --manifest "$RUN/retrieval.json" \
+  --references "$RUN/retrieval-refs.jsonl"
 ```
 
 This produces six requests: two cases at each of **8,192, 32,768 and 131,072
@@ -67,9 +70,12 @@ python -m linear_spec.eval.workloads long --task qa \
 | Family | `--task` | Required local fields | Thinking | `max_new` |
 | --- | --- | --- | --- | ---: |
 | `short` | `gsm8k`, `math` | `question` or `problem`, respectively | on | 4,096 |
+| `short` | `gsm8k-boxed` | `question`; adds the step-by-step and boxed-answer request | on | 4,096 |
 | `short` | `humaneval`, `mbpp` | `prompt` (function stub) or `text` (problem), respectively | on | 4,096 |
 | `short` | `chat` | `prompt` (one user turn) | on | 4,096 |
 | `long` | `qa`, `qa-thinking` | `context` and an open-ended `question` | off / on | 1,024 / 3,072 |
+| `long` | `mcq`, `mcq-thinking` | `context`, `question` and `choice_A` through `choice_D` | off / on | 1,024 / 3,072 |
+| `long` | `uuid` | `context` (local prose in which to insert 40 UUIDs) | off | 1,024 |
 | `long` | `summary`, `code` | `context` (document or repository excerpt) | off | 1,024 |
 | `long` | `chat` | `messages`: alternating `user` and `assistant` objects with `role` and string `content`, starting and ending with `user` | off | 1,024 |
 | `long` | `tracking` | `prompt` (your variable-tracking task, including the final question) | off | 512 |
@@ -83,6 +89,28 @@ benchmarks. The builder passes `enable_thinking` explicitly to the local chat
 template, then encodes the rendered prompt without adding extra special tokens.
 Use a template that honors this flag. The text output uses `input_ids` and
 must be served with the same tokenizer revision.
+
+### Paper-style alternatives
+
+Use `gsm8k-boxed` for a new scored run. The original `gsm8k` task still sends
+only the question. The LongBench v2-style `mcq` tasks retain four choices,
+request reasoning with quotations and ask for a single letter on the last
+line. They are **not** the separate official CoT run. Supply a context excerpt
+that fits the server after adding the wrapper, question and output budget.
+
+For a closer match to the paper's synthetic retrieval than the single-tag
+station log, give `uuid` one **local context** per row. The builder inserts 40
+station/UUID pairs at sampled depths (preferring sentence breaks) and asks for
+20 of them as `Name: UUID` lines. The seed is 100 plus the zero-based input
+index. Keep rows in the same order to reuse the keys across different-length
+excerpts. The station names, wording and local contexts differ from the paper;
+this task adds tokens and does **not** enforce a length budget.
+
+```bash
+python -m linear_spec.eval.workloads long --task uuid --tokenizer "$MODEL" \
+  --input "$DATA/excerpts.jsonl" --output "$RUN/uuid.jsonl" \
+  --references "$RUN/uuid-refs.jsonl" --manifest "$RUN/uuid.json"
+```
 
 ## Ordered page images
 
@@ -102,16 +130,22 @@ answer, supporting page numbers, a verbatim quote and a short explanation
 words on a report's purpose, findings and recommendations, without requesting
 quotes (2,048 tokens maximum).
 
-Both use the non-thinking [Qwen3.5 image format](multimodal.md), with `text`
+For the paper's **multi-page DocVQA** format, use `--task docvqa` with
+`images` and `question`. Supply the ordered pages including distractors. The
+prompt asks for one page number, a quotation, an answer and an explanation
+(1,024 output tokens). Use this task for best-span ANLS, not the relaxed
+match used for `pages --task qa`.
+
+All three use the non-thinking [Qwen3.5 image format](multimodal.md), with `text`
 and inline `image_data` in the same order. **The JSONL contains the actual
 images**, including any metadata on unchanged files. The builder does not
 render PDFs, add distractor documents, reorder or sample pages, or ingest
 videos. Choose the pages yourself. For a report like the paper's, supply the
 first 51 pages or all 50 for a shorter report.
 
-The paper used up to 2,464 visual tokens per document page. Here a 32 × 32
-pixel merged patch is an estimate for Qwen3.5. Pages over budget are resized
-down to a grid of at most 2,464 patches and encoded as PNG. Smaller pages are
+The per-page budget is 2,464 visual tokens for `qa` and `summary`, and 1,024
+for `docvqa`. Here a 32 × 32 pixel merged patch is an estimate for Qwen3.5.
+Pages over budget are resized down to fit the grid and encoded as PNG. Smaller pages are
 not enlarged. The server's processor determines the true expanded length;
 the paper's nominal 128K document QA setting was not 131,072 tokens per request.
 For unmodified images and an arbitrary question, see the [image example](multimodal.md).
@@ -126,11 +160,18 @@ be unique. Extra fields such as solutions and tests are not copied. The optional
 neither prompt bodies nor answer keys. Record your tokenizer revision and input
 split separately. Invalid rows or duplicate IDs abort the build.
 
-With a [local server](inference.md) running, use the generated file directly:
+`--references` also rejects unsupported tasks, invalid answer keys and repeated
+rendered requests under different IDs. Keep all output paths distinct. See
+[task scoring](scoring.md) for the answer fields and comparison protocol.
+
+With a [local server](inference.md) running, use only the prompt file for
+inference. Use `--save-generations` for a scored run; omit it for timing only.
 
 ```bash
 python -m linear_spec.eval.benchmark --prompts "$RUN/retrieval.jsonl" \
-  --port 30000 --max-new 4096 --out "$RUN/plain-timing.jsonl"
+  --port 30000 --max-new 4096 --save-generations --out "$RUN/plain.jsonl"
+python -m linear_spec.eval.score --references "$RUN/retrieval-refs.jsonl" \
+  --candidate "$RUN/plain.jsonl"
 ```
 
 Use `--multimodal` on the **server** for pages. No client `--tokenizer` or

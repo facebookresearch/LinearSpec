@@ -45,6 +45,7 @@ class LinearSpecConfig(DFlashSpeculatorConfig):
     fla_scan: bool = True
     top_layers: list[int] = Field(default_factory=list)
     top_init: Literal["target_ft"] = "target_ft"
+    top_reinit: bool = False  # Table 5: randomize the readout, not the state writers.
     top_estimate: Literal["normed"] = "normed"
     top_lr_scale: float = 0.1
     freeze_top_kv: bool = True
@@ -68,6 +69,16 @@ class LinearSpecConfig(DFlashSpeculatorConfig):
 
 # Resolve inherited torch.dtype annotations for this late-registered subclass.
 LinearSpecConfig.reload_schema()
+
+
+class OfflineReads(NamedTuple):
+    """One fixed anchor batch for evaluation only, never serialized or trained."""
+
+    anchors: Tensor
+    bundles: dict[int, AnchorBundle]
+    pointer: bool
+    window: int = 0
+    context_rows: Tensor | None = None
 
 
 class _Blocks(NamedTuple):
@@ -125,8 +136,20 @@ class LinearSpecDraftModel(DFlashDraftModel):
         self.slot_embedding = None
         if config.top_layers:
             self._build_top(config)
-        elif not self.layers or config.markov_head == "gdn" or config.markov_pointer:
-            raise ValueError("DFlash and DSpark need attention layers and no GDN head")
+        elif not self.layers or config.markov_pointer or config.top_reinit:
+            raise ValueError("DFlash needs draft layers and has no inherited attention")
+        elif config.markov_head == "gdn":
+            # DFlash + GDN head uses just the last captured target state.
+            text = target_top.text_config(
+                config.speculators_config.verifier.name_or_path
+            )
+            layer = config.markov_state_layer
+            if (
+                layer not in self.target_layer_ids
+                or layer != text.num_hidden_layers - 2
+                or text.layer_types[layer] != "linear_attention"
+            ):
+                raise ValueError("DFlash + GDN head needs the last target GDN capture")
         self._build_top_lift(config)
         self.markov = self._build_markov(config)
 
@@ -142,15 +165,17 @@ class LinearSpecDraftModel(DFlashDraftModel):
             or config.top_lift_rank <= 0
             or not config.freeze_top_kv
             or config.top_feature_at != expected[:1]
-            or config.markov_state_layer != end - 1
-            or config.markov_head != "gdn"
-            or not config.markov_pointer
-            or config.markov_pointer_layer != end
+            or config.markov_head not in ("none", "gdn")
+            or (config.markov_head == "gdn" and config.markov_state_layer != end - 1)
+            or (
+                config.markov_pointer
+                and (config.markov_head != "gdn" or config.markov_pointer_layer != end)
+            )
             or not set(expected).issubset(self.target_layer_ids)
             or text.layer_types[-4:] != ["linear_attention"] * 3 + ["full_attention"]
         ):
             raise ValueError(
-                "Expected the final three GDN layers and one attention layer with a cache lift and pointer"
+                "Expected the final three GDN layers and one attention layer with a cache lift; a pointer requires the GDN head"
             )
         self.fc = self.hidden_norm = None
         # The lift replaces the base draft inputs. Keep the original frozen
@@ -170,11 +195,68 @@ class LinearSpecDraftModel(DFlashDraftModel):
         for mod in (attn.k_proj, attn.v_proj, attn.k_norm, cont.layer.input_layernorm):
             mod.requires_grad_(False)
 
+    def _readout_parameters(self):
+        """Table 5 reset order: (layer, parameter, first rows or all, init)."""
+        for m, mod in zip(self.config.top_layers, self.top):
+            layer = mod.layer
+            if isinstance(mod, target_top.GDNContinuation):
+                mix = layer.mixer
+                q = mix.spec.num_k_heads * mix.spec.head_k_dim
+                # Keep K/V and the gates that wrote the inherited memory.
+                yield m, mix.in_proj_qkv.weight, q, "normal"
+                yield m, mix.conv1d, q, "conv"
+                yield m, mix.in_proj_z.weight, None, "normal"
+                yield m, mix.norm, None, "ones"
+                yield m, mix.out_proj.weight, None, "normal"
+                yield m, layer.post_attention_layernorm.weight, None, "ones"
+                mlp = layer
+            else:
+                attn = layer.self_attn
+                # Qwen3.5 uses (1 + weight) for these two norms.
+                yield m, attn.q_norm.weight, None, "zeros"
+                yield m, layer.post_attention_layernorm.weight, None, "zeros"
+                yield m, attn.q_proj.weight, None, "normal"
+                yield m, attn.o_proj.weight, None, "normal"
+                mlp = layer.mlp
+            for proj in (mlp.gate_proj, mlp.up_proj, mlp.down_proj):
+                yield m, proj.weight, None, "normal"
+
+    @torch.no_grad()
+    def _reset_readout(self, std: float) -> None:
+        # Independent CPU streams preserve the other modules' initialization.
+        generators = {
+            m: torch.Generator().manual_seed(20261113 + m)
+            for m in self.config.top_layers
+        }
+        for m, param, rows, init in self._readout_parameters():
+            dest = param if rows is None else param[:rows]
+            if init == "ones":
+                dest.fill_(1)
+            elif init == "zeros":
+                dest.zero_()
+            else:
+                x = torch.randn(
+                    dest.shape,
+                    generator=generators[m],
+                    device="cpu",
+                    dtype=torch.float32,
+                )
+                dest.copy_(x / dest.shape[-1] ** 0.5 if init == "conv" else x * std)
+
     def _low_lr_parameters(self) -> list[tuple[str, nn.Parameter]]:
+        # As in the experiment, partially reset tensors use full LR as a unit.
+        reset = (
+            {p for _, p, _, _ in self._readout_parameters()}
+            if self.config.top_reinit
+            else set()
+        )
         return [
             (n, p)
             for n, p in self.named_parameters()
-            if p.requires_grad and n.startswith("top.") and ".lag_" not in n
+            if p.requires_grad
+            and n.startswith("top.")
+            and ".lag_" not in n
+            and p not in reset
         ]
 
     def enable_paper_training(self) -> str:
@@ -412,6 +494,8 @@ class LinearSpecDraftModel(DFlashDraftModel):
         return self.top_lift_dec(self.top_lift_enc(z)).view(n, self.block_size, -1)
 
     def _state_layers(self) -> list[int]:
+        if not self.top and self.config.markov_head == "gdn":
+            return [self.config.markov_state_layer]
         return self.config.top_lift_conv
 
     def set_target_gdn(self, layer: int, w: GDNWeights) -> None:
@@ -433,7 +517,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
         )
 
     @torch.no_grad()
-    def load_verifier_weights(self) -> None:
+    def load_verifier_weights(self, *, restoring: bool = False) -> None:
         """Initialize fresh layers from a local verifier before applying a draft."""
         path = self.config.speculators_config.verifier.name_or_path
         files = checkpoint.weight_map(path)
@@ -448,6 +532,8 @@ class LinearSpecDraftModel(DFlashDraftModel):
             self.set_target_gdn(layer, checkpoint.load_gdn_weights(path, layer))
         for m, mod in zip(self.config.top_layers, self.top):
             mod.load_target(path, m)
+        if self.config.top_reinit and not restoring:
+            self._reset_readout(target_top.text_config(path).initializer_range)
         if self.top_lift_paths is not None:
             for m, kv_path in self.top_lift_paths.items():
                 kv_path.load_target(path, int(m))
@@ -497,7 +583,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
             )
         config.top_lift_init = None
         model = cls(config)
-        model.load_verifier_weights()
+        model.load_verifier_weights(restoring=True)
         saved = load_file(str(directory / "model.safetensors"))
         mismatch = saved.keys() ^ model._draft_state().keys()
         if mismatch:
@@ -602,6 +688,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
         positions,
         block_positions,
         anchor_valid=None,
+        reads: OfflineReads | None = None,
     ):
         x = self._top_lift_rows(
             hidden_states, input_ids, document_ids, anchors, bundles
@@ -631,8 +718,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
                 b = bundles[layer]
                 x = self._block(mod, x, b.states, b.conv_history)
             else:
-                x = self._block(
-                    mod,
+                args = (
                     x,
                     self._captured(hidden_states, layer).to(x.dtype),
                     anchors,
@@ -640,6 +726,12 @@ class LinearSpecDraftModel(DFlashDraftModel):
                     positions[0],
                     block_positions.view(-1, self.block_size),
                 )
+                if reads is None:
+                    x = self._block(mod, *args)
+                else:
+                    x = mod(
+                        *args, read_window=reads.window, context_rows=reads.context_rows
+                    )
         # Row j predicts the token after j. Slot zero is the known anchor.
         shifted = torch.cat([x[:, :1], x[:, :-1]], dim=1)
         return self.verifier_norm(shifted.flatten(0, 1)[None]), feature
@@ -671,7 +763,15 @@ class LinearSpecDraftModel(DFlashDraftModel):
         return self.norm(x)
 
     def _markov_factors(
-        self, hidden, input_ids, indices, bundles, hidden_states, document_ids
+        self,
+        hidden,
+        input_ids,
+        indices,
+        bundles,
+        hidden_states,
+        document_ids,
+        *,
+        use_pointer=True,
     ):
         if self.markov is None:
             return None, None
@@ -680,10 +780,14 @@ class LinearSpecDraftModel(DFlashDraftModel):
         if isinstance(self.markov, MarkovHead):
             return self.markov.prev_embeddings(prev).flatten(0, 1)[None], None
         h = hidden.view(len(tokens), self.block_size, -1)
+        state = bundles[self.config.markov_state_layer].states
+        if not use_pointer or self.markov.pointer is None or self.markov.pointer.closed:
+            # Bypass both the value correction and the exact-token logit boost.
+            low = self._block(self.markov.low_rank, prev, h, state)
+            return low.flatten(0, 1)[None], None
         pointer = self._pointer_inputs(
             h, input_ids, indices, hidden_states, document_ids
         )
-        state = bundles[self.config.markov_state_layer].states
         low, boost = self._block(self.markov.low_rank, prev, h, state, pointer=pointer)
         return low.flatten(0, 1)[None], (
             pointer.ids.reshape(1, -1),
@@ -707,6 +811,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
         position_ids,
         target_ids,
         max_anchors,
+        reads: OfflineReads | None = None,
     ) -> _Blocks:
         total = input_ids.shape[1]
         width = self.config.transformer_layer_config.hidden_size
@@ -729,9 +834,19 @@ class LinearSpecDraftModel(DFlashDraftModel):
         # these coordinates to index the stored tokens or target states.
         if position_ids is None or (not self.top and position_ids.ndim == 3):
             position_ids = torch.arange(total, device=input_ids.device)[None]
-        full, sliding, anchors, valid = self._build_attention_mask(
-            loss_mask, max_anchors, document_ids, input_ids.device
-        )
+        if reads is None:
+            full, sliding, anchors, valid = self._build_attention_mask(
+                loss_mask, max_anchors, document_ids, input_ids.device
+            )
+        else:
+            if self.training or not self.top:
+                raise ValueError(
+                    "Offline reads require an inherited draft in eval mode"
+                )
+            if reads.pointer and not self.config.markov_pointer:
+                raise ValueError("Cannot enable a pointer missing from the checkpoint")
+            anchors = reads.anchors
+            valid = torch.ones_like(anchors, dtype=torch.bool)
         text_axis = position_ids[0, 0] if position_ids.ndim == 3 else position_ids[0]
         block_positions = get_base_indices_for_anchored_blocks(
             text_axis[anchors], self.block_size
@@ -762,13 +877,16 @@ class LinearSpecDraftModel(DFlashDraftModel):
         else:
             raise ValueError("Expected target_ids or verifier_last_hidden_states")
         feature, bundles = None, {}
-        if self.top:
+        if reads is not None:
+            bundles = reads.bundles
+        elif self.top or self.config.markov_head == "gdn":
             bundles = self.target_bundles(
                 hidden_states,
                 document_ids,
                 anchors,
                 _autocast_dtype(hidden_states.device),
             )
+        if self.top:
             hidden, feature = self._run_top(
                 hidden_states,
                 input_ids,
@@ -778,6 +896,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
                 position_ids,
                 block_positions,
                 anchor_valid=valid,
+                reads=reads,
             )
             if self._paper_version is None:
                 feature = (feature * valid).sum() / valid.sum().clamp_min(1)
@@ -791,7 +910,13 @@ class LinearSpecDraftModel(DFlashDraftModel):
                 block_positions,
             )
         low, boost = self._markov_factors(
-            hidden, input_ids, indices, bundles, hidden_states, document_ids
+            hidden,
+            input_ids,
+            indices,
+            bundles,
+            hidden_states,
+            document_ids,
+            use_pointer=reads is None or reads.pointer,
         )
         return _Blocks(hidden, indices, aligned, targets, low, boost, feature)
 
@@ -806,6 +931,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
         *,
         target_ids=None,
         max_anchors=512,
+        reads: OfflineReads | None = None,
     ):
         """Evaluation path returning full logits for a bounded anchor batch."""
         b = self._blocks(
@@ -817,6 +943,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
             position_ids,
             target_ids,
             max_anchors,
+            reads=reads,
         )
         logits = project_logits(
             b.hidden, self.verifier_lm_head, b.low, self._markov_low_head(), b.boost

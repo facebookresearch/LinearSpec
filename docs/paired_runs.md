@@ -4,6 +4,8 @@ Use [report.py](../scripts/eval/report.py) to compare **batch-one** streamed run
 
 Use **held-out, prompt-only** `eval-requests.jsonl` for the examples below. [Render conversations once](training_walkthrough.md#10-benchmark-held-out-requests) or use a [workload builder](workloads.md). `eval.paired` does not accept raw `conversations`; the single-server client can render them if given `--tokenizer`. Keep training prompts, response IDs and loss masks out of both inputs.
 
+This paired timing tool is for **batch one**. To exercise the [batched drafter](batched_gdn.md), use the single-server benchmark with overlapping requests instead. To grade task answers on saved outputs, see [task scoring](scoring.md).
+
 ## Collect one file per method and run
 
 Use the [serving guide](inference.md) to start each server. Keep the target revision, tokenizer, prompt rendering, generation settings, memory budget, warmups and concurrency fixed. Save each measured run under a new name outside the checkout. For example, with the plain server running:

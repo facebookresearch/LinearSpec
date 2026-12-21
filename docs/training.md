@@ -117,6 +117,8 @@ Use `--arm dspark-4b --output "$RUN/dspark"` for DSpark. For any recipe,
 [offline evaluation](inference.md) needs a separate set of held-out captures
 with the corresponding layer IDs.
 
+For [Table 5 design controls](ablations.md#table-5-independent-training-runs), use the separate `--arms configs/e3/ablations.json` file. These recipes change the architecture or initialization and must be trained separately. For test-time memory interventions use a full trained draft instead.
+
 ## Mask selection
 
 Fresh training uses `--mask-token-id` if supplied. Otherwise it loads only the

@@ -12,22 +12,35 @@ import random
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack
 from io import BytesIO
-from itertools import islice
+from itertools import combinations, islice
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from ..data import multimodal
 from ..data._io import json_output, json_rows, local_directory, Row, write_row
 from .benchmark import request_body, request_fingerprint
+from .score_metrics import METRICS, answer_key
 
 _SHORT_FIELDS = {
     "gsm8k": "question",
+    "gsm8k-boxed": "question",
     "math": "problem",
     "humaneval": "prompt",
     "mbpp": "text",
     "chat": "prompt",
 }
-_LONG_TASKS = ("qa", "qa-thinking", "summary", "code", "chat", "tracking")
+_LONG_TASKS = (
+    "qa",
+    "qa-thinking",
+    "summary",
+    "code",
+    "chat",
+    "tracking",
+    "mcq",
+    "mcq-thinking",
+    "uuid",
+)
 _LENGTHS = (8192, 32768, 131072)
 
 
@@ -44,10 +57,38 @@ def _field(row: Row, name: str) -> str:
     return multimodal._plain_text(row.get(name), name)
 
 
+def _uuid_case(row: Row, index: int) -> Row:
+    """Place 40 name/value pairs in local prose, then ask about 20 of them."""
+    context = _field(row, "context")
+    rng = random.Random(100 + index)
+    names = [f"Station-{i:03d}" for i in rng.sample(range(1000), 40)]
+    values = {name: str(UUID(int=rng.getrandbits(128), version=4)) for name in names}
+    positions = sorted(rng.uniform(0.02, 0.98) for _ in names)
+    pieces = []
+    start = 0
+    for name, depth in zip(names, positions, strict=True):
+        cut = max(start, int(depth * len(context)))
+        end = context.find(". ", cut, cut + 400)
+        if end >= 0:
+            cut = end + 2
+        pieces.extend((context[start:cut], f" The UUID for {name} is {values[name]}. "))
+        start = cut
+    pieces.append(context[start:])
+    asked = rng.sample(names, 20)
+    prompt = (
+        "Read the text.\n\n<text>\n" + "".join(pieces) + "\n</text>\n\n"
+        "Copy the UUID for each name below exactly, one line per name in the "
+        "format 'Name: UUID'.\n" + "\n".join(asked)
+    )
+    return {"prompt": prompt, "answers": {name: values[name] for name in asked}}
+
+
 def _messages(row: Row, family: str, task: str) -> list[Row]:
     if family == "short":
         prompt = _field(row, _SHORT_FIELDS[task])
-        if task == "humaneval":
+        if task == "gsm8k-boxed":
+            prompt += "\nReason step by step. Put your final answer in \\boxed{}."
+        elif task == "humaneval":
             prompt = (
                 f"Complete the following Python function.\n\n```python\n{prompt}\n```"
             )
@@ -64,11 +105,19 @@ def _messages(row: Row, family: str, task: str) -> list[Row]:
                 raise ValueError(f"Expected a {role} message at index {i}")
             messages.append({"role": role, "content": _field(turn, "content")})
         return messages
-    elif task == "tracking":
+    elif task in ("tracking", "uuid"):
         prompt = _field(row, "prompt")
     else:
         context = _field(row, "context")
-        if task == "summary":
+        if task in ("mcq", "mcq-thinking"):
+            choices = "\n".join(f"{c}. {_field(row, 'choice_' + c)}" for c in "ABCD")
+            prompt = (
+                "Read the passage and answer the question.\n\n"
+                f"<text>\n{context}\n</text>\n\nQuestion: {_field(row, 'question')}\n\n"
+                f"{choices}\n\nExplain your reasoning step by step, quoting the "
+                "relevant passages. Write only the final letter on the last line."
+            )
+        elif task == "summary":
             prompt = (
                 f"Summarize the following document and its main findings.\n\n{context}"
             )
@@ -115,7 +164,14 @@ def _log_tokens(tokenizer: Any, rng: random.Random, budget: int) -> list[int]:
 def retrieval_rows(
     tokenizer: Any, lengths: Sequence[int], count: int, seed: int
 ) -> Iterator[Row]:
-    """Emit exact numbers of token IDs, including the complete chat wrapper."""
+    """Emit prompt-only rows, including the complete chat wrapper."""
+    for prompt, _ in _retrieval_cases(tokenizer, lengths, count, seed):
+        yield prompt
+
+
+def _retrieval_cases(
+    tokenizer: Any, lengths: Sequence[int], count: int, seed: int
+) -> Iterator[tuple[Row, Row]]:
     if count < 1 or not lengths or len(set(lengths)) != len(lengths):
         raise ValueError("Use a positive count and distinct prompt lengths")
     marker = "[[INSERT_STATION_LOG]]"
@@ -151,17 +207,16 @@ def retrieval_rows(
                 "id": f"retrieval-{seed}-{index}-{length}",
                 "input_ids": prefix + log[: length - fixed] + suffix,
                 "max_new": 1024,
-            }
+            }, {"answer": tag}
 
 
-def _page_bytes(path: Path) -> bytes:
+def _page_bytes(path: Path, cap: int = 2464) -> bytes:
     """Bound large pages using a 32-pixel Qwen3.5 merged patch estimate."""
     from PIL import Image
 
     data = path.read_bytes()
     _, image = multimodal._decode(data)
     width, height = image.size
-    cap = 2464
     if math.ceil(width / 32) * math.ceil(height / 32) <= cap:
         return data
     scale = min(1 / 32, math.sqrt(cap / (width * height)))
@@ -182,23 +237,30 @@ def _pages(key: str, row: Row, base: Path, task: str) -> Row:
             "pages, quote the relevant text verbatim and give a short explanation."
         )
         query = "Question: " + _field(row, "question")
+    elif task == "docvqa":
+        instruction = (
+            "Find the page containing the answer. Give its number, quote the "
+            "supporting text, then give your answer and explain it briefly."
+        )
+        query = "Question: " + _field(row, "question")
     else:
         instruction = "Read these pages of a report in order."
         query = (
             "Summarize the report in about 550 words. Explain why the study was "
             "done, what it found and what it recommends."
         )
-    result = multimodal.benchmark_row(key, query, [_page_bytes(p) for p in paths])
+    cap = 1024 if task == "docvqa" else 2464
+    result = multimodal.benchmark_row(key, query, [_page_bytes(p, cap) for p in paths])
     marker = multimodal._IMAGE
     labeled = "".join(f"Page {i + 1}:\n{marker}\n" for i in range(len(paths)))
     result["text"] = result["text"].replace(
         marker * len(paths), f"{instruction}\n\n{labeled}\n", 1
     )
-    result["max_new"] = 1024 if task == "qa" else 2048
+    result["max_new"] = 2048 if task == "summary" else 1024
     return result
 
 
-def _local_rows(args: argparse.Namespace, tokenizer: Any) -> Iterator[Row]:
+def _local_rows(args: argparse.Namespace, tokenizer: Any) -> Iterator[tuple[Row, Row]]:
     family, task = args.family, args.task
     source = islice(json_rows([args.input]), args.limit)
     for i, row in enumerate(source):
@@ -208,49 +270,74 @@ def _local_rows(args: argparse.Namespace, tokenizer: Any) -> Iterator[Row]:
         key = f"{family}-{task}-{key}"
         try:
             if family == "pages":
-                yield _pages(key, row, args.input.parent, task)
+                yield _pages(key, row, args.input.parent, task), row
             else:
+                if task == "uuid":
+                    row = _uuid_case(row, i)
                 messages = _messages(row, family, task)
-                thinking = family == "short" or task == "qa-thinking"
+                thinking = family == "short" or task.endswith("-thinking")
                 text = _render(tokenizer, messages, thinking)
-                limit = {"qa-thinking": 3072, "tracking": 512}.get(task, 1024)
+                limit = {
+                    "qa-thinking": 3072,
+                    "mcq-thinking": 3072,
+                    "tracking": 512,
+                }.get(task, 1024)
                 yield {
                     "id": key,
                     "input_ids": _encode(tokenizer, text),
                     "max_new": 4096 if family == "short" else limit,
-                }
+                }, row
         except ValueError as exc:
             raise ValueError(f"{args.input}, row {i}: {exc}") from exc
 
 
-def _write(args: argparse.Namespace, rows: Iterator[Row]) -> None:
-    if args.manifest is not None:
-        prompt = args.output.resolve()
-        manifest = args.manifest.resolve()
-        if (
-            prompt == manifest
-            or prompt in manifest.parents
-            or manifest in prompt.parents
-        ):
-            raise ValueError("Output and manifest must be separate files")
+def _write(args: argparse.Namespace, rows: Iterator[tuple[Row, Row]]) -> None:
+    paths = [p.resolve() for p in (args.output, args.manifest, args.references) if p]
+    for a, b in combinations(paths, 2):
+        if a == b or a in b.parents or b in a.parents:
+            raise ValueError("Output, manifest and references must be separate files")
+    task = "retrieval" if args.family == "retrieval" else f"{args.family}-{args.task}"
+    if args.references and task not in METRICS:
+        raise ValueError(f"No scoring policy for {task}; omit --references")
     seen = set()
+    fingerprints = set()
     records = []
     with ExitStack() as stack:
         output = stack.enter_context(json_output(args.output))
         manifest_file = (
             stack.enter_context(json_output(args.manifest)) if args.manifest else None
         )
-        for row in rows:
+        references = (
+            stack.enter_context(json_output(args.references))
+            if args.references
+            else None
+        )
+        for row, source in rows:
             if row["id"] in seen:
                 raise ValueError(f"Duplicate prompt id: {row['id']}")
             seen.add(row["id"])
             body = request_body(row, row["max_new"])
             write_row(output, row)
+            if not (manifest_file or references):
+                continue
+            digest = request_fingerprint(body)
+            if references:
+                if digest in fingerprints:
+                    raise ValueError(f"{row['id']}: duplicate rendered request")
+                fingerprints.add(digest)
+                try:
+                    gold = answer_key(task, source)
+                except ValueError as exc:
+                    raise ValueError(f"{row['id']}: {exc}") from exc
+                write_row(
+                    references,
+                    {"id": row["id"], "request_sha256": digest, "task": task, **gold},
+                )
             if manifest_file:
                 records.append(
                     {
                         "id": row["id"],
-                        "request_sha256": request_fingerprint(body),
+                        "request_sha256": digest,
                         "prompt_tokens": (
                             len(row["input_ids"]) if "input_ids" in row else None
                         ),
@@ -264,7 +351,7 @@ def _write(args: argparse.Namespace, rows: Iterator[Row]) -> None:
             settings = {
                 k: v
                 for k, v in vars(args).items()
-                if k not in ("input", "output", "tokenizer", "manifest")
+                if k not in ("input", "output", "tokenizer", "manifest", "references")
             }
             json.dump(
                 {"settings": settings, "requests": records}, manifest_file, indent=2
@@ -287,7 +374,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     long_text = sub.add_parser("long", help="Local long documents or conversations")
     long_text.add_argument("--task", required=True, choices=_LONG_TASKS)
     pages = sub.add_parser("pages", help="Local ordered PNG or JPEG document pages")
-    pages.add_argument("--task", choices=("qa", "summary"), default="qa")
+    pages.add_argument("--task", choices=("qa", "summary", "docvqa"), default="qa")
     retrieval = sub.add_parser(
         "retrieval", help="Exact-length synthetic string retrieval"
     )
@@ -317,13 +404,18 @@ def main(argv: Sequence[str] | None = None) -> None:
             "--output", type=Path, required=True, help="New benchmark JSONL"
         )
         command.add_argument("--manifest", type=Path, help="New JSON request inventory")
+        command.add_argument(
+            "--references",
+            type=Path,
+            help="New private answer JSONL for linear_spec.eval.score",
+        )
     args = parser.parse_args(argv)
     if args.family != "retrieval" and args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
     try:
         tokenizer = None if args.family == "pages" else _tokenizer(args.tokenizer)
         if args.family == "retrieval":
-            rows = retrieval_rows(tokenizer, args.lengths, args.count, args.seed)
+            rows = _retrieval_cases(tokenizer, args.lengths, args.count, args.seed)
         else:
             rows = _local_rows(args, tokenizer)
         _write(args, rows)
