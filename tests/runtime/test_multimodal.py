@@ -177,6 +177,21 @@ class PositionTest(unittest.TestCase):
             check([31, 32, 80, 81, 113, 114])
             batch.multimodal_inputs = [None] * 3
             check([40, 41, 80, 81, 120, 121])
+            batch._linear_spec_offsets = (-7, 0, -2)
+            batch.multimodal_inputs = None
+            check([33, 34, 80, 81, 118, 119])
+            batch._linear_spec_offsets = (-7,)
+            with self.assertRaisesRegex(ValueError, "verification batch"):
+                check([])
+
+    def test_missing_image_offset_without_cache_is_not_text(self):
+        media = Namespace(mrope_position_delta=None)
+        req = Namespace(rid="img")
+        batch = Namespace(reqs=[req], multimodal_inputs=[media])
+        with self.assertRaisesRegex(ValueError, "Missing M-RoPE"):
+            request_deltas(batch, {})
+        req.multimodal_inputs = _media(-11)
+        self.assertEqual(request_deltas(batch, {})[0], [-11])
 
     def test_request_cache_survives_missing_metadata_but_drops_departed_ids(self):
         a, b, c = (Namespace(rid=name) for name in "abc")
@@ -250,14 +265,14 @@ class PositionTest(unittest.TestCase):
         d.run = lambda upper: d.gather()
         d.out = d.pos[1:]
         out = torch.empty(2, 15, dtype=torch.long)
-        args = dict(
-            prefix_lens=torch.tensor([131072, 32], dtype=torch.int32),
-            bonus=torch.tensor([4, 5]),
-            req_pool_indices=torch.tensor([1, 0]),
-            mamba_indices=torch.tensor([0, 1]),
-            t_upper=[131072, 32],
-            out=out,
-        )
+        args = {
+            "prefix_lens": torch.tensor([131072, 32], dtype=torch.int32),
+            "bonus": torch.tensor([4, 5]),
+            "req_pool_indices": torch.tensor([1, 0]),
+            "mamba_indices": torch.tensor([0, 1]),
+            "t_upper": [131072, 32],
+            "out": out,
+        }
         slots = torch.arange(1, 16)
         d.draft(**args, deltas=[-31, -7])
         torch.testing.assert_close(out[0], 131072 - 31 + slots)
@@ -355,12 +370,12 @@ class MultimodalTargetTest(unittest.TestCase):
                 )
             for width, other in ((2560, 4096), (4096, 2560)):
                 with self.subTest(width=width):
-                    text = dict(
-                        model_type="qwen3_5_text",
-                        hidden_size=width,
-                        num_hidden_layers=32,
-                        vocab_size=248320,
-                    )
+                    text = {
+                        "model_type": "qwen3_5_text",
+                        "hidden_size": width,
+                        "num_hidden_layers": 32,
+                        "vocab_size": 248320,
+                    }
                     target = model(f"target-{width}", text_config=text)
                     stub = model(
                         f"stub-{width}", **text, dflash_config={"block_size": 16}
@@ -381,12 +396,12 @@ class MultimodalTargetTest(unittest.TestCase):
         for width, tied in ((2560, True), (4096, False)):
             with self.subTest(width=width), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                config = dict(
-                    hidden_size=width,
-                    vocab_size=2,
-                    rms_norm_eps=1e-6,
-                    tie_word_embeddings=tied,
-                )
+                config = {
+                    "hidden_size": width,
+                    "vocab_size": 2,
+                    "rms_norm_eps": 1e-6,
+                    "tie_word_embeddings": tied,
+                }
                 (root / "config.json").write_text(json.dumps({"text_config": config}))
                 text = Namespace(**read_config(root))
                 emb = torch.ones(2, width, dtype=torch.bfloat16)

@@ -30,12 +30,14 @@ The [paper](https://arxiv.org/abs/2612.02985) compares against retrained DFlash 
 
 ## What you can reproduce
 
-This repository adapts the research implementation for standalone use. You can train a draft, inspect its proposals and compare it with plain decoding, DFlash and our DSpark reimplementation on your own inputs. Use [one GPU](docs/single_gpu.md) or [single-node DDP](docs/distributed.md) with local captures. Neither training backend reproduces the paper's packed batches or distributed data collection. The [workload builders](docs/workloads.md) and [paired measurements](docs/paired_runs.md) support new comparisons, not a rerun of the full benchmark suite.
+This repository adapts the research implementation for standalone use. You can train a draft, inspect its proposals and compare it with plain decoding, DFlash and our DSpark reimplementation on your own inputs. Use [one GPU](docs/single_gpu.md) or [single-node DDP](docs/distributed.md) with local captures. Use [whole-document packing](docs/packing.md) to train on fixed-width sequences. The original distributed capture system and data splits are not included. The [workload builders](docs/workloads.md) and [paired measurements](docs/paired_runs.md) support new comparisons, not a rerun of the full benchmark suite.
 
 The [paper reproduction guide](docs/reproduction.md) maps Tables 2–5 to the available scripts. The [paper training recipe](docs/paper_training_recipe.md) separates the reported data mixture, sequence lengths and optimizer settings from the local examples.
 
 - **Explore the model:** [intervene on memory reads or train a design control](docs/ablations.md). These are different experiments: turning off a trained pointer does not produce a draft trained without it.
-- **Measure concurrency:** opt in to [batched LinearSpec](docs/batched_gdn.md) or [batched DFlash and DSpark](docs/batched_baselines.md) on a full SM80 GPU with a dense Qwen3.5-4B text target. The default remains per-request drafting.
+- **Train baselines:** use the standard DFlash recipe or opt in to [DSpark V3 training](docs/dspark_training.md) with `--backend paper`.
+- **Measure concurrency:** run [batched LinearSpec](docs/batched_gdn.md) or [batched DFlash and DSpark](docs/batched_baselines.md) on a full A100 with dense Qwen3.5-4B, including [image inputs](docs/batched_mm.md). Per-request drafting remains the default.
+- **Check and compare:** run the [GPU checks](docs/gpu_checks.md), [prepare local benchmark data](docs/benchmark_data.md), then [sweep context limits and concurrency](docs/sweep.md) to compare acceptance and throughput.
 - **Measure quality:** [score saved completions](docs/scoring.md) against a separate answer file. Task scores, exact token agreement and decoding speed answer different questions.
 
 ## Quick start

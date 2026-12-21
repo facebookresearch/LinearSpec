@@ -19,7 +19,7 @@ Pass `--backend` to `scripts/train/train.py` or [the single-GPU example](single_
 
 | Setting | Training path | CE rows per chunk when omitted |
 | --- | --- | ---: |
-| `paper` | Compiled LinearSpec training forward and the original model-size-specific cross-entropy (CE) implementation. Requires native BF16 CUDA and a matching recipe. | 2,048 |
+| `paper` | Compiled LinearSpec or [DSpark](dspark_training.md) training forward and the corresponding original cross-entropy (CE) implementation. Requires native BF16 CUDA and a matching recipe. | 2,048 |
 | `reference` | [Checkpointed PyTorch CE](../src/linear_spec/speculators_ext/label_loss.py) with no outer training-forward compilation. Use on CPU or CUDA. | 256 in the trainer; 64 in `train_local.py` |
 | `auto` (default) | Selects `paper` for compatible CUDA LinearSpec configurations and whole-block CE chunks, and `reference` otherwise. | Follows the selected backend |
 
@@ -209,11 +209,10 @@ warmup and no input noise.
 
 By default the local trainer uses one device and one document per update.
 For [single-node DDP](distributed.md), launch the same CLI under `torchrun`:
-each rank processes one document per update and gradients are averaged across
-ranks. Both modes shuffle with `--seed` (default 0). Neither mode reproduces
-the paper's batching or throughput. The trainer does not pack documents,
-generate captures online, or select
-a best epoch. The example learning rates are starting points, not a claim
+each rank processes one document by default, or one [whole-document pack](packing.md)
+with `--pack-length`. Gradients are averaged across ranks. Both modes shuffle
+with `--seed` (default 0). The trainer does not generate captures online or
+select a best epoch. The example learning rates are starting points, not a claim
 of identical optimization at this batch size. The default is one epoch on
 CPU. For real targets use a sufficiently large CUDA device with bfloat16,
 FLA and Triton. Reduce `--max-anchors` to bound state and activation memory,

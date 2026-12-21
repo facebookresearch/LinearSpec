@@ -31,6 +31,7 @@ import logging
 import os
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -56,6 +57,8 @@ class SGLangGDNDrafter:
     ptr_loop: Any = None
     batched: BatchedGDNDrafter | None = None
     batch_max = 0
+    # Only a live paired ablation needs independent recurrent/conv indices.
+    conv_midx: Tensor | None = None
 
     def __init__(self, ckpt: str, max_context: int) -> None:
         from . import sglang_gdn_kernels as pk
@@ -226,8 +229,9 @@ class SGLangGDNDrafter:
         for m in self.gdn_layers:
             st = self.src_state[m].index_select(0, self.midx)  # [1, HV, V, K]
             self.state[m].copy_(st.transpose(-1, -2))
+        conv_slot = self.midx if self.conv_midx is None else self.conv_midx
         for m in self.hist:
-            cv = self.src_conv[m].index_select(0, self.midx)  # [1, conv_dim, 3]
+            cv = self.src_conv[m].index_select(0, conv_slot)  # [1, conv_dim, 3]
             self.hist[m].copy_(cv.transpose(1, 2))
 
     def lift_rows(self) -> Tensor:
@@ -384,9 +388,18 @@ class SGLangGDNDrafter:
         t_upper: list[int],
         out: Tensor,
         deltas: list[int] | None = None,
+        *,
+        swap_recurrent: bool = False,
     ) -> None:
         """Drafts for each request into ``out [bs, 15]``; ``deltas``: the
         requests' M-RoPE position deltas (``LINEAR_SPEC_MROPE=1``; None = all 0)."""
+        if swap_recurrent and (
+            self.batch_max
+            or self.conv_midx is None
+            or out.shape[0] != 2
+            or mamba_indices.numel() != 2
+        ):
+            raise ValueError("A recurrent swap requires two paired serial replays")
         if self.batch_max:
             if self.batched is None:
                 raise RuntimeError(
@@ -403,11 +416,14 @@ class SGLangGDNDrafter:
             )
             return
         for i in range(out.shape[0]):
+            j = 1 - i if swap_recurrent else i
+            if self.conv_midx is not None:
+                self.conv_midx.copy_(mamba_indices[i : i + 1])
             self._draft_single(
                 prefix_lens[i : i + 1],
                 bonus[i : i + 1],
                 req_pool_indices[i : i + 1],
-                mamba_indices[i : i + 1],
+                mamba_indices[j : j + 1],
                 t_upper[i],
                 out[i],
                 deltas[i] if deltas is not None else 0,
@@ -488,7 +504,12 @@ def request_deltas(
     seen, out = {}, []
     for req, m in zip(batch.reqs, mm, strict=True):
         d = _media_delta(m)
+        media = getattr(req, "multimodal_inputs", None)
         if d is None:
+            d = _media_delta(media)
+        if d is None:
+            if (m is not None or media is not None) and req.rid not in cache:
+                raise ValueError("Missing M-RoPE offset for an image request")
             d = cache.get(req.rid, 0)
         seen[req.rid] = d
         out.append(d)
@@ -497,6 +518,12 @@ def request_deltas(
 
 def _make_worker_class(base: type) -> type:
     from sglang.srt.speculative import dflash_worker_v2 as w
+
+    from . import memory_policy
+
+    efficient = memory_policy.enabled()
+    if efficient:
+        base = memory_policy.target_only(base, w.mambaish_config)
 
     class LinearSpecGDNWorker(base):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -510,7 +537,19 @@ def _make_worker_class(base: type) -> type:
             ckpt = os.environ["LINEAR_SPEC_GDN_CKPT"]
             max_ctx = int(self.model_runner.model_config.context_len)
             self._ls = SGLangGDNDrafter(ckpt, max_ctx)
+            if efficient:
+                memory_policy.apply(self)
             self._ls_deltas: dict[Any, int] = {}
+            self._pairs = None
+            if path := os.environ.get("LINEAR_SPEC_PAIR_PLAN"):
+                from .live_pairs import LivePairs
+
+                if self._ls.batch_max or self._ls.mrope:
+                    raise ValueError(
+                        "Paired state swaps use single-request text replays"
+                    )
+                self._pairs = LivePairs(Path(path))
+                self._ls.conv_midx = torch.zeros_like(self._ls.midx)
 
         def init_cuda_graphs(self) -> None:
             super().init_cuda_graphs()
@@ -538,6 +577,9 @@ def _make_worker_class(base: type) -> type:
 
         def _mrope_deltas(self, batch: Any) -> list[int]:
             out, self._ls_deltas = request_deltas(batch, self._ls_deltas)
+            # Verification must see the same request-local offsets, including
+            # cached values if this decode step no longer carries image data.
+            batch._linear_spec_offsets = tuple(out)
             return out
 
         def forward_batch_generation(
@@ -641,6 +683,7 @@ def _make_worker_class(base: type) -> type:
             mamba_indices = self.model_runner.req_to_token_pool.get_mamba_indices(
                 batch.req_pool_indices
             )
+            swap = self._pairs is not None and self._pairs.select(batch.reqs)
             self._ls.draft(
                 prefix_lens,
                 block_ids[:, 0],
@@ -649,7 +692,10 @@ def _make_worker_class(base: type) -> type:
                 t_upper,
                 draft_tokens[:, 1:],
                 deltas=self._mrope_deltas(batch) if self._ls.mrope else None,
+                swap_recurrent=swap,
             )
+            if self._pairs is not None:
+                self._pairs.record(batch.reqs, swap)
 
             grammar_tree = (
                 w.GrammarTree.from_linear_chain(draft_tokens)

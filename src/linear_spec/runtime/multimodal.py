@@ -91,16 +91,23 @@ def _patch_forward_batch_info(module: Any) -> None:
     ) -> None:
         batch_size = self.seq_lens.shape[0]
         device = model_runner.device
-        mm_inputs = batch.multimodal_inputs
+        mm_inputs = batch.multimodal_inputs or [None] * batch_size
+        offsets = getattr(batch, "_linear_spec_offsets", None)
+        if offsets is not None and len(offsets) != batch_size:
+            raise ValueError("M-RoPE offsets do not match the verification batch")
         if seq_positions is None:
             seq_positions = batch.spec_info.positions
         seq_positions = seq_positions.view(batch_size, -1)
-        if all(m is None for m in mm_inputs):
+        if offsets is None and all(m is None for m in mm_inputs):
             delta = torch.zeros((batch_size, 1), dtype=torch.int64, device=device)
         else:
-            vals = tuple(
-                0 if m is None else int(m.mrope_position_delta.reshape(-1)[0])
-                for m in mm_inputs
+            vals = (
+                offsets
+                if offsets is not None
+                else tuple(
+                    0 if m is None else int(m.mrope_position_delta.reshape(-1)[0])
+                    for m in mm_inputs
+                )
             )
             key = (vals, str(device))
             delta = _DELTAS.get(key)

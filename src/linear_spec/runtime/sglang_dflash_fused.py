@@ -25,6 +25,10 @@ def _batch_limit() -> int:
             limit = 0
         if limit not in (2, 4, 8, 16, 32):
             raise ValueError("LINEAR_SPEC_BATCH_MAX must be 2, 4, 8, 16 or 32")
+        if os.environ.get("LINEAR_SPEC_MULTIMODAL", "0") not in ("0", "1"):
+            raise ValueError("LINEAR_SPEC_MULTIMODAL must be 0 or 1")
+        if os.environ.get("LINEAR_SPEC_MROPE", "0") != "0":
+            raise ValueError("Batched DFlash and DSpark drafts require 1-D positions")
         return limit
     return 1
 
@@ -55,10 +59,15 @@ class DFlashFusedRuntime:
         self.block = int(model.block_size)
         self.head = os.environ.get("LINEAR_SPEC_DFLASH_HEAD", "full")
         self.max_b = _batch_limit()
+        self.batched_mm = (
+            self.max_b > 1 and os.environ.get("LINEAR_SPEC_MULTIMODAL") == "1"
+        )
         self._logged_multi_request = False
         if self.max_b > 1 and self.head not in ("full", "dspark"):
             raise NotImplementedError("batched drafts require the full or DSpark head")
         self.fast = FastPagedDFlash(model, embed[:vocab], lm_w)
+        if self.batched_mm:
+            self._check_mm_runner(runner)
         self.layer_ids = [lay.layer_id for lay in self.fast.fd.layers]
         cap = max(int(getattr(runner, "max_running_requests", 0) or 0), 256)
         self.sampler = SimpleNamespace(
@@ -85,6 +94,29 @@ class DFlashFusedRuntime:
             [lay.window for lay in self.fast.fd.layers],
             self.head,
         )
+
+    def _check_mm_runner(self, runner: Any) -> None:
+        """Check the loaded projections as well as the launcher's config."""
+        args = runner.server_args
+        if args.tp_size != 1 or args.attention_backend != "flashinfer":
+            raise ValueError(
+                "Batched multimodal drafting requires single-GPU FlashInfer"
+            )
+        # ModelRunner's pool-derived limit is not set during worker construction.
+        limit = getattr(args, "max_running_requests", None) or getattr(
+            runner, "max_running_requests", None
+        )
+        if limit is not None and limit > self.max_b:
+            raise ValueError("max_running_requests exceeds LINEAR_SPEC_BATCH_MAX")
+        fd = self.fast.fd
+        if (
+            (self.vocab, len(fd.layers), fd.heads, fd.kv_heads, fd.head_dim)
+            != (248320, 6, 32, 8, 128)
+            or fd.embed.shape != (self.vocab, 2560)
+            or fd.lm_w.shape != fd.embed.shape
+            or any(layer.down_w.shape != (2560, 9216) for layer in fd.layers)
+        ):
+            raise ValueError("Expected the six-layer Qwen3.5-4B DFlash or DSpark draft")
 
     @property
     def req_to_token(self) -> Tensor:
@@ -114,6 +146,8 @@ class DFlashFusedRuntime:
     ) -> None:
         req = self.batch.req_pool_indices.to(torch.long)
         if commit_lens is not None:
+            if self.batched_mm and commit_lens.shape != req.shape:
+                raise ValueError("Expected one committed length per DSpark request")
             bs = int(commit_lens.shape[0])
             tokens = self.worker._draft_block_tokens_buf[:bs].to(torch.int32)
             ids = torch.cat([self.id_ring[req], tokens], dim=1)
@@ -123,13 +157,29 @@ class DFlashFusedRuntime:
             self.id_ring[req] = ids.gather(1, at)
             return
         assert extend_lens is not None
+        lengths = extend_lens.tolist()
+        slots = req.tolist()
+        if self.batched_mm and (
+            req.ndim != 1
+            or extend_lens.shape != req.shape
+            or len(set(slots)) != len(slots)
+            or any(not 0 <= r < self.id_ring.shape[0] for r in slots)
+            or any(n < 0 for n in lengths)
+            or sum(lengths) != self.batch.input_ids.numel()
+            or positions.numel() < sum(lengths)
+        ):
+            raise ValueError("Invalid DSpark prefill rows or lengths")
         off = 0
-        for i, n in enumerate(extend_lens.tolist()):
+        for i, n in enumerate(lengths):
             if n <= 0:
                 continue
-            slot = int(req[i])
-            tokens = self.batch.input_ids[off : off + n].to(torch.int32)
-            tokens = torch.where((tokens >= 0) & (tokens < self.vocab), tokens, 0)
+            slot = slots[i]
+            # Filter before narrowing: a large media placeholder can wrap to
+            # a valid vocabulary id in int32. Never modify the target prompt.
+            tokens = self.batch.input_ids[off : off + n]
+            tokens = torch.where((tokens >= 0) & (tokens < self.vocab), tokens, 0).to(
+                torch.int32
+            )
             if int(positions[off]) == 0:
                 self.id_ring[slot].fill_(int(tokens[0]))
             ids = torch.cat([self.id_ring[slot], tokens[-NCTX:]])
@@ -243,6 +293,24 @@ class DFlashFusedRuntime:
                 "Captured fused %s draft graphs for B=2..%d", self.head, self.max_b
             )
 
+    def _check_mm_inputs(self, req: Tensor, lengths: Tensor, ids: Tensor) -> None:
+        # Draft blocks contain a bonus token and masks, never vision placeholders.
+        # Check before narrowing lengths or doing unchecked embedding/page reads.
+        table = self.req_to_token
+        for x in (req, lengths, ids):
+            if x.dtype not in (torch.int32, torch.int64) or x.device != table.device:
+                raise ValueError(
+                    "Expected integer draft inputs on the request table device"
+                )
+        valid = (
+            (req >= 0)
+            & (req < table.shape[0])
+            & (lengths > 0)
+            & (lengths <= table.shape[1] - self.block)
+            & ((ids >= 0) & (ids < self.vocab)).all(dim=1)
+        )
+        torch._assert_async(valid.all(), "Invalid fused draft row, length or token id")
+
     @torch.inference_mode()
     def draft(self, forward_batch: Any) -> Any:
         bs, c = int(forward_batch.batch_size), self.block
@@ -258,6 +326,8 @@ class DFlashFusedRuntime:
             self.build()
         out = self.sampler.out[: bs * (c - 1)].view(bs, c - 1)
         ids = forward_batch.input_ids.view(bs, c)
+        if self.batched_mm:
+            self._check_mm_inputs(req, lengths, ids)
         if self.max_b == 1 or bs == 1:
             # Without opt-in, retain the original per-request forward even if
             # the server schedules concurrent requests.
@@ -324,6 +394,18 @@ def install() -> None:
         rt = active(self)
         if rt is not None:
             rt.batch = batch
+            if (
+                rt.batched_mm
+                and rt.head == "dspark"
+                and not batch.forward_mode.is_idle()
+                and (batch.forward_mode.is_extend() or batch.is_extend_in_batch)
+            ):
+                # The append hook runs *after* target prefill. Keep the original
+                # ids even if the vision embedding path clamps them in place.
+                rt.batch = SimpleNamespace(
+                    req_pool_indices=batch.req_pool_indices,
+                    input_ids=batch.input_ids.clone(),
+                )
         return generate(self, batch, *args, **kwargs)
 
     def patched_append(self: Any, **kwargs: Any) -> None:

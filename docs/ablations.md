@@ -72,6 +72,20 @@ captures, **not** the paper's served AL. It
 excludes prefill accounting and incomplete tail blocks, and does not model the
 serving head's reduced table, target near-ties or live request scheduling.
 
+## Table 4: live state swap
+
+To measure **served** acceptance on 4B text, use a dedicated local worker for this experiment only. Unlike `swap-recurrent-offset`, the drafter reads the other request's recurrent matrices at each live two-request decode round. The pointer stays on in both arms. The recipient retains its own convolution history, lift, KV, committed token history and positions. The target verifies and updates its own state as usual. When only one request remains, the drafter uses its own state.
+
+Prepare an even number of **distinct** text prompts as `input_ids` JSONL, in adjacent pairs, using comparable tasks and prompt lengths. Use only test inputs you control: this intervention intentionally mixes draft reads within each pair. Do not use a shared serving endpoint or unrelated users' prompts. The command starts and stops an isolated loopback worker. It uses the [serving environment](setup.md#serving), a 4B text draft, a local token rank, and the persistent head on a full A100. It does not use `--batched`.
+
+```bash
+python -m linear_spec.eval.live_swap --target "$MODEL" --draft "$DRAFT" \
+  --token-rank "$TOKEN_RANK" --prompts "$RUN/pair-requests.jsonl" \
+  --max-new 256 --context-length 40960 --out "$RUN/live-swap.json"
+```
+
+Each adjacent pair runs once under each arm, alternating which arm goes first. Request IDs and token sequences must match the temporary plan before the worker allows a swap. The report gives pooled completion tokens divided by verification rounds, the relative AL change, and matching completions (IDs and stop reasons). `round_counts` records `[solo, paired]` worker rounds by pair and arm; these can include speculative work beyond the last returned token. If any pair lacks overlap in either arm, `no_overlap` lists its zero-based index, the pooled change is null and the command exits nonzero. Use longer responses or better-matched prompts. The local comparison also withholds relative AL if any verified output sequence or stop reason differs, or an arm has no verification rounds. Absolute per-arm totals remain available. This is a stricter matching rule than pooling all historical trajectories. The trace adds overhead: this is **not a timing benchmark**. It does not reconstruct the historical prompt pairing, GPU assignment or bootstrap intervals.
+
 ## Table 5: independent training runs
 
 Pass [ablations.json](../configs/e3/ablations.json) explicitly. It targets the

@@ -10,6 +10,7 @@ import math
 import random
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,10 +44,42 @@ def _has_anchors(path: Path, model: LinearSpecDraftModel) -> bool:
         return False
 
 
-def read_capture(path: Path, config: LinearSpecConfig) -> dict[str, Tensor]:
+def read_capture(
+    path: Path, config: LinearSpecConfig, *, packed: bool = False
+) -> dict[str, Tensor]:
     """Read one document, preserving the order of the captured residual streams."""
     with safe_open(str(path), framework="pt", device="cpu") as f:
-        return _read_capture(path, config, f, _read_mask(path, f))
+        batch = _read_capture(path, config, f, _read_mask(path, f))
+        if packed:
+            # A prepacked file or a different position convention must not be
+            # interpreted as a single text document with fabricated boundaries.
+            extra = set(f.keys()) - {
+                "token_ids",
+                "target_ids",
+                "loss_mask",
+                "aux_hidden_states",
+                "mrope_positions",
+                "mrope_position_delta",
+                "image_grid_thw",
+            }
+            modality = (f.metadata() or {}).get("modality")
+            if (
+                extra
+                or modality not in (None, "text", "image")
+                or (modality == "text" and "position_ids" in batch)
+            ):
+                raise ValueError(
+                    f"{path}: packing requires a single text or image capture; "
+                    f"modality={modality!r}, extra fields={sorted(extra)}"
+                )
+            limit = config.transformer_layer_config.max_position_embeddings
+            if batch["input_ids"].size(1) > limit or (
+                "position_ids" in batch and (batch["position_ids"] >= limit).any()
+            ):
+                raise ValueError(f"{path}: capture exceeds the context limit {limit}")
+            if batch["hidden_states"].dtype not in (torch.bfloat16, torch.float32):
+                raise ValueError(f"{path}: packing requires BF16 or FP32 hidden states")
+        return batch
 
 
 def _read_capture(
@@ -101,10 +134,12 @@ def optimizer_for(model: LinearSpecDraftModel, lr: float) -> torch.optim.AdamW:
     )
 
 
-def _schedule(step: int, total: int) -> float:
+def _schedule(step: int, total: int, *, packed: bool = False) -> float:
     warmup = int(total * 0.04)
     if step < warmup:
-        return (step + 1) / warmup
+        # The packed recipe steps its scheduler *after* the optimizer, so the
+        # first update uses zero LR. Preserve the original local convention.
+        return (step if packed else step + 1) / warmup
     return 0.5 * (1 + math.cos(math.pi * (step - warmup) / (total - warmup)))
 
 
@@ -113,6 +148,12 @@ def _new_model(args: argparse.Namespace) -> LinearSpecDraftModel:
     try:
         from .arms import config_for_arm
         from .model import LinearSpecConfig, LinearSpecDraftModel
+
+        draft_class = LinearSpecDraftModel
+        if getattr(args, "pack_length", None) is not None:
+            from .packing import PackedDraftModel
+
+            draft_class = PackedDraftModel
     except ModuleNotFoundError as exc:
         raise SystemExit(
             f"Missing training dependency {exc.name}. See docs/setup.md for the "
@@ -130,7 +171,7 @@ def _new_model(args: argparse.Namespace) -> LinearSpecDraftModel:
         config.transformer_layer_config._attn_implementation = (
             "eager" if args.device == "cpu" else "simple_flex_attention"
         )
-        return LinearSpecDraftModel.from_pretrained(
+        return draft_class.from_pretrained(
             args.init_draft, verifier=str(args.model), config=config
         )
     config = config_for_arm(
@@ -141,7 +182,7 @@ def _new_model(args: argparse.Namespace) -> LinearSpecDraftModel:
         mask_token_id=args.mask_token_id,
         device=args.device,
     )
-    model = LinearSpecDraftModel(config)
+    model = draft_class(config)
     model.load_verifier_weights()
     return model
 
@@ -176,7 +217,13 @@ def _configure_backend(
         if paper_version(model.config) is not None:
             version = model.enable_paper_training()
             return TrainingBackend("paper", ce_rows or 2048, version)
-        reason = "requires a compatible LinearSpec target-top recipe, not a baseline or custom shape"
+        from .dspark_loss import is_dspark_recipe
+
+        if backend == "paper" and is_dspark_recipe(model.config):
+            return TrainingBackend(
+                "paper", ce_rows or 2048, model.enable_dspark_training()
+            )
+        reason = "requires a compatible LinearSpec or DSpark recipe"
     if backend == "paper":
         raise ValueError(f"--backend paper {reason}")
     return reference
@@ -202,8 +249,15 @@ def _train(args: argparse.Namespace, workers: Workers) -> TrainingBackend:
                 raise ValueError("No .safetensors captures found")
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
+    budget = getattr(args, "pack_length", None)
     with workers.checked("model initialization"):
         model = _new_model(args).to(args.device).train()
+        if budget is not None:
+            from .packing import PackedDraftModel, PackedPlan
+
+            if not isinstance(model, PackedDraftModel):
+                raise ValueError("Packing requires document-aware anchor selection")
+            model.check_packing(budget)
         # Install the backend before enabling its checkpointing hooks.
         selected = _configure_backend(
             model,
@@ -217,42 +271,69 @@ def _train(args: argparse.Namespace, workers: Workers) -> TrainingBackend:
         optimizer = optimizer_for(model, args.lr)
     if args.device == "cuda" and workers.rank == 0:
         print(json.dumps(asdict(selected)), flush=True)
-    files, skipped = workers.manifest(files, lambda path: _has_anchors(path, model))
+    plan = None
+    if budget is None:
+        files, skipped = workers.manifest(files, lambda path: _has_anchors(path, model))
+    else:
+        plan = PackedPlan(
+            args,
+            workers,
+            model,
+            files,
+            partial(read_capture, config=model.config, packed=True),
+        )
+        skipped = plan.skipped
     forward = workers.wrap(model)
     if workers.size > 1:
         # Same initialization and shuffle, independent anchor sampling streams.
         torch.manual_seed((args.seed + workers.rank) % (1 << 64))
-    updates = len(files) // workers.size
-    horizon = min(args.max_steps or math.inf, args.epochs * updates)
+    if plan is None:
+        updates = len(files) // workers.size
+        horizon = min(args.max_steps or math.inf, args.epochs * updates)
+    else:
+        horizon = plan.horizon
     base_rates = [group["lr"] for group in optimizer.param_groups]
     step = 0
     for epoch in range(args.epochs):
-        rng.shuffle(files)
-        for path in workers.shard(files):
-            with workers.checked(f"reading {path}"):
-                batch = read_capture(path, model.config)
-                eligible = int(batch["loss_mask"][0, : -model.block_size].sum())
+        if plan is None:
+            rng.shuffle(files)
+            batches = workers.shard(files)
+        else:
+            batches = plan.batches(epoch)
+        for item in batches:
+            source = str(item) if plan is None else f"pack at step {step + 1}"
+            with workers.checked(f"reading {source}"):
+                if plan is None:
+                    batch = read_capture(item, model.config)
+                    eligible = int(batch["loss_mask"][0, : -model.block_size].sum())
+                else:
+                    batch, eligible = plan.load(item)
                 if not eligible:
                     raise ValueError(
-                        f"{path}: capture became ineligible after selection"
+                        f"{source}: capture became ineligible after selection"
                     )
                 count = min(args.max_anchors, eligible)
                 batch = {k: v.to(args.device) for k, v in batch.items()}
                 if args.device == "cpu":
                     batch["hidden_states"] = batch["hidden_states"].float()
+            scale = _schedule(step, horizon, packed=plan is not None)
             for group, base_lr in zip(optimizer.param_groups, base_rates):
-                group["lr"] = base_lr * _schedule(step, horizon)
+                group["lr"] = base_lr * scale
             optimizer.zero_grad(set_to_none=True)
-            with workers.checked(f"forward on {path}"):
+            with workers.checked(f"forward on {source}"):
                 with torch.autocast(
                     args.device, dtype=torch.bfloat16, enabled=args.device == "cuda"
                 ):
+                    # Keep packed graph shapes fixed. The model masks padded
+                    # anchors out of both CE and the anchor feature loss.
                     _, loss, metrics = forward(
-                        **batch, max_anchors=count, ce_rows=selected.ce_rows
+                        **batch,
+                        max_anchors=args.max_anchors if plan is not None else count,
+                        ce_rows=selected.ce_rows,
                     )
                 if not metrics["full_acc_total"].item():
                     raise ValueError(
-                        f"{path}: no supervised slots following sampled anchors"
+                        f"{source}: no supervised slots following sampled anchors"
                     )
                 if not torch.isfinite(loss):
                     raise FloatingPointError(f"Non-finite loss at step {step}")
@@ -274,17 +355,22 @@ def _train(args: argparse.Namespace, workers: Workers) -> TrainingBackend:
                     print(json.dumps(record), flush=True)
             if step == horizon:
                 break
+        if plan is not None:
+            plan.finish_epoch(epoch)
         if step == horizon:
             break
     summary = {"steps": step, "skipped_documents": skipped, "output": str(args.output)}
-    if workers.size == 1:
-        model.save_draft(args.output)
-    else:
+    if plan is not None:
+        summary.update(plan.summary(step))
+    elif workers.size > 1:
         summary.update(
             world_size=workers.size,
             documents_trained=step * workers.size,
             dropped_per_epoch=len(files) % workers.size,
         )
+    if workers.size == 1:
+        model.save_draft(args.output)
+    else:
         with workers.checked("checkpoint"):
             if workers.rank == 0:
                 # Publish the ordinary unwrapped draft only after both files exist.
@@ -312,8 +398,8 @@ def main(
         description=__doc__,
         epilog=(
             "For single-node DDP, launch with torchrun --standalone "
-            "--nproc-per-node=N. Each update uses N documents; incomplete "
-            "groups are dropped. See docs/distributed.md."
+            "--nproc-per-node=N. Each update uses N documents or N packs; "
+            "incomplete groups are dropped. See docs/distributed.md and docs/packing.md."
         ),
     )
     parser.add_argument(
@@ -346,9 +432,21 @@ def main(
         "--backend",
         choices=("auto", "paper", "reference"),
         default="auto",
-        help="Auto uses paper for supported CUDA LinearSpec drafts and aligned CE chunks, otherwise reference",
+        help="Auto uses paper for supported CUDA LinearSpec drafts and aligned CE chunks, otherwise reference. DSpark requires explicit paper to use its fused loss.",
     )
-    parser.add_argument("--max-anchors", type=_positive, default=64)
+    parser.add_argument(
+        "--pack-length",
+        "--total-seq-len",
+        type=_positive,
+        metavar="TOKENS",
+        help="Pack whole captures into this many tokens per rank (default: one document without packing)",
+    )
+    parser.add_argument(
+        "--max-anchors",
+        type=_positive,
+        default=64,
+        help="Anchor budget per document or, with --pack-length, per pack (default: 64)",
+    )
     parser.set_defaults(reference_ce_rows=reference_ce_rows)
     parser.add_argument(
         "--ce-rows",
@@ -368,6 +466,11 @@ def main(
         parser.error("--arm requires --arms")
     if not math.isfinite(args.lr) or args.lr <= 0:
         parser.error("--lr must be finite and positive")
+    if args.pack_length is not None:
+        if args.pack_length > 40960:
+            parser.error("--pack-length supports at most 40960 tokens")
+        if args.seed < 0:
+            parser.error("--pack-length requires a nonnegative --seed")
     if args.backend == "paper":
         if args.device != "cuda":
             parser.error("--backend paper requires --device cuda")

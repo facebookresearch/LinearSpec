@@ -9,11 +9,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar, cast
 
 import torch
 import torch.distributed as dist
 from torch import Tensor, nn
 from torch.nn.parallel import DistributedDataParallel
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -43,28 +46,51 @@ class Workers:
             dist.all_gather_object(errors, detail)
             raise RuntimeError("; ".join(msg for msg in errors if msg)) from cause
 
+    def from_primary(self, stage: str, build: Callable[[], _T]) -> _T:
+        """Broadcast metadata only after rank zero has built it successfully."""
+        result: list[_T | None] = [None]
+        with self.checked(stage):
+            if self.rank == 0:
+                result[0] = build()
+        if self.size > 1:
+            dist.broadcast_object_list(result, src=0)
+        return cast(_T, result[0])
+
+    def check_schedule(self, settings: tuple) -> None:
+        """Catch differing sampler inputs or step counts before entering DDP."""
+        if self.size > 1:
+            schedules = [None] * self.size
+            dist.all_gather_object(schedules, settings)
+            if any(other != settings for other in schedules):
+                raise ValueError("Packed training schedules differ across ranks")
+
+    def pack_totals(self, documents: int, tokens: int) -> tuple[int, int]:
+        if self.size == 1:
+            return documents, tokens
+        counts = torch.tensor([documents, tokens], device=self.device, dtype=torch.long)
+        dist.all_reduce(counts)
+        return tuple(counts.tolist())
+
     def manifest(
         self, paths: list[Path], is_eligible: Callable[[Path], bool]
     ) -> tuple[list[Path], int]:
         """Filter once, before scheduling and shuffling. Never skip a rank mid-step."""
-        result: list[tuple[list[Path], int]] = [([], 0)]
-        with self.checked("capture selection"):
-            if self.rank == 0:
-                eligible = [path for path in paths if is_eligible(path)]
-                if not eligible and self.size == 1:
-                    raise ValueError(
-                        "No eligible anchors: a supervised position must precede "
-                        "the last block_size tokens"
-                    )
-                if len(eligible) < self.size:
-                    raise ValueError(
-                        f"Need at least {self.size} eligible captures for one DDP "
-                        f"update; found {len(eligible)} of {len(paths)}"
-                    )
-                result[0] = (eligible, len(paths) - len(eligible))
-        if self.size > 1:
-            dist.broadcast_object_list(result, src=0)
-        return result[0]
+
+        def select():
+            eligible = [path for path in paths if is_eligible(path)]
+            if not eligible and self.size == 1:
+                raise ValueError(
+                    "No eligible anchors: a supervised position must precede "
+                    "the last block_size tokens"
+                )
+            if len(eligible) < self.size:
+                raise ValueError(
+                    f"Need at least {self.size} eligible captures for one DDP "
+                    f"update; found {len(eligible)} of {len(paths)}"
+                )
+            return eligible, len(paths) - len(eligible)
+
+        return self.from_primary("capture selection", select)
 
     def shard(self, paths: list[Path]) -> list[Path]:
         if self.size == 1:
@@ -86,8 +112,8 @@ class Workers:
     def metrics(self, loss: Tensor, count: int, metrics: dict[str, Tensor]) -> dict:
         if self.size == 1:
             return {"loss": loss.item(), "anchors": count}
-        # Match DDP's mean of the per-document objectives, not a token-weighted
-        # loss. Token accuracy, by contrast, pools the supervised slots.
+        # Match DDP's mean of per-rank objectives (one document or one pack),
+        # not a token-weighted loss. Accuracy pools the supervised slots.
         totals = torch.stack(
             [
                 loss.detach().double(),

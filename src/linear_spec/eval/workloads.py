@@ -63,24 +63,32 @@ def _uuid_case(row: Row, index: int) -> Row:
     rng = random.Random(100 + index)
     names = [f"Station-{i:03d}" for i in rng.sample(range(1000), 40)]
     values = {name: str(UUID(int=rng.getrandbits(128), version=4)) for name in names}
-    positions = sorted(rng.uniform(0.02, 0.98) for _ in names)
-    pieces = []
-    start = 0
-    for name, depth in zip(names, positions, strict=True):
-        cut = max(start, int(depth * len(context)))
-        end = context.find(". ", cut, cut + 400)
-        if end >= 0:
-            cut = end + 2
-        pieces.extend((context[start:cut], f" The UUID for {name} is {values[name]}. "))
-        start = cut
-    pieces.append(context[start:])
+    body = insert_facts(
+        context, [f"The UUID for {n} is {values[n]}." for n in names], rng
+    )
     asked = rng.sample(names, 20)
     prompt = (
-        "Read the text.\n\n<text>\n" + "".join(pieces) + "\n</text>\n\n"
+        "Read the text.\n\n<text>\n" + body + "\n</text>\n\n"
         "Copy the UUID for each name below exactly, one line per name in the "
         "format 'Name: UUID'.\n" + "\n".join(asked)
     )
     return {"prompt": prompt, "answers": {name: values[name] for name in asked}}
+
+
+def insert_facts(context: str, facts: list[str], rng: random.Random) -> str:
+    """Keep assignment order even when several depths hit the same sentence."""
+    positions = sorted(rng.uniform(0.02, 0.98) for _ in facts)
+    pieces = []
+    start = 0
+    for fact, depth in zip(facts, positions, strict=True):
+        cut = max(start, int(depth * len(context)))
+        end = context.find(". ", cut, cut + 400)
+        if end >= 0:
+            cut = end + 2
+        pieces.extend((context[start:cut], f" {fact} "))
+        start = cut
+    pieces.append(context[start:])
+    return "".join(pieces)
 
 
 def _messages(row: Row, family: str, task: str) -> list[Row]:
@@ -210,27 +218,37 @@ def _retrieval_cases(
             }, {"answer": tag}
 
 
-def _page_bytes(path: Path, cap: int = 2464) -> bytes:
-    """Bound large pages using a 32-pixel Qwen3.5 merged patch estimate."""
+def fit_image(data: bytes, cap: int, *, upscale: bool = False) -> tuple[bytes, int]:
+    """Return the capped page and its estimated count of merged 32px patches."""
     from PIL import Image
 
-    data = path.read_bytes()
     _, image = multimodal._decode(data)
     width, height = image.size
-    if math.ceil(width / 32) * math.ceil(height / 32) <= cap:
-        return data
-    scale = min(1 / 32, math.sqrt(cap / (width * height)))
-    grid = (int(width * scale), int(height * scale))
-    if min(grid) < 1:
-        raise ValueError(f"Page aspect ratio is too extreme: {path}")
-    size = (32 * grid[0], 32 * grid[1])
+    tokens = math.ceil(width / 32) * math.ceil(height / 32)
+    if not upscale and tokens <= cap:
+        return data, tokens
+    scale = math.sqrt(cap / (width * height))
+    if not upscale:
+        scale = min(1 / 32, scale)
+    cols, rows = int(width * scale), int(height * scale)
+    if min(cols, rows) < 1 or cols * rows > cap:
+        raise ValueError("Page aspect ratio is too extreme for the image budget")
     output = BytesIO()
-    image.resize(size, Image.Resampling.LANCZOS).save(output, format="PNG")
-    return output.getvalue()
+    image.resize((32 * cols, 32 * rows), Image.Resampling.LANCZOS).save(
+        output, format="PNG"
+    )
+    return output.getvalue(), cols * rows
 
 
-def _pages(key: str, row: Row, base: Path, task: str) -> Row:
-    paths = multimodal.image_files(row, base)
+def page_row(
+    key: str,
+    row: Row,
+    images: Sequence[bytes],
+    task: str,
+    *,
+    labels: Sequence[str] | None = None,
+) -> Row:
+    """Interleave labels with already fitted pages, keeping the question last."""
     if task == "qa":
         instruction = (
             "Answer using the following document pages. Identify the supporting "
@@ -249,12 +267,17 @@ def _pages(key: str, row: Row, base: Path, task: str) -> Row:
             "Summarize the report in about 550 words. Explain why the study was "
             "done, what it found and what it recommends."
         )
-    cap = 1024 if task == "docvqa" else 2464
-    result = multimodal.benchmark_row(key, query, [_page_bytes(p, cap) for p in paths])
+    if labels is None:
+        labels = [f"Page {i + 1}" for i in range(len(images))]
+    if not images or len(labels) != len(images):
+        raise ValueError("Expected one label per document page")
+    result = multimodal.benchmark_row(key, query, images)
     marker = multimodal._IMAGE
-    labeled = "".join(f"Page {i + 1}:\n{marker}\n" for i in range(len(paths)))
+    labeled = "".join(
+        f"{multimodal._plain_text(label, 'label')}:\n{marker}\n" for label in labels
+    )
     result["text"] = result["text"].replace(
-        marker * len(paths), f"{instruction}\n\n{labeled}\n", 1
+        marker * len(images), f"{instruction}\n\n{labeled}\n", 1
     )
     result["max_new"] = 2048 if task == "summary" else 1024
     return result
@@ -270,7 +293,10 @@ def _local_rows(args: argparse.Namespace, tokenizer: Any) -> Iterator[tuple[Row,
         key = f"{family}-{task}-{key}"
         try:
             if family == "pages":
-                yield _pages(key, row, args.input.parent, task), row
+                paths = multimodal.image_files(row, args.input.parent)
+                cap = 1024 if task == "docvqa" else 2464
+                images = [fit_image(path.read_bytes(), cap)[0] for path in paths]
+                yield page_row(key, row, images, task), row
             else:
                 if task == "uuid":
                     row = _uuid_case(row, i)
@@ -291,7 +317,8 @@ def _local_rows(args: argparse.Namespace, tokenizer: Any) -> Iterator[tuple[Row,
             raise ValueError(f"{args.input}, row {i}: {exc}") from exc
 
 
-def _write(args: argparse.Namespace, rows: Iterator[tuple[Row, Row]]) -> None:
+def write_cases(args: argparse.Namespace, rows: Iterator[tuple[Row, Row]]) -> None:
+    """Publish validated requests and optional sidecars for both preparation CLIs."""
     paths = [p.resolve() for p in (args.output, args.manifest, args.references) if p]
     for a, b in combinations(paths, 2):
         if a == b or a in b.parents or b in a.parents:
@@ -351,7 +378,8 @@ def _write(args: argparse.Namespace, rows: Iterator[tuple[Row, Row]]) -> None:
             settings = {
                 k: v
                 for k, v in vars(args).items()
-                if k not in ("input", "output", "tokenizer", "manifest", "references")
+                if not isinstance(v, Path)
+                and k not in ("input", "output", "tokenizer", "manifest", "references")
             }
             json.dump(
                 {"settings": settings, "requests": records}, manifest_file, indent=2
@@ -418,7 +446,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             rows = _retrieval_cases(tokenizer, args.lengths, args.count, args.seed)
         else:
             rows = _local_rows(args, tokenizer)
-        _write(args, rows)
+        write_cases(args, rows)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 

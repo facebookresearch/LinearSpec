@@ -41,6 +41,11 @@ def parser() -> argparse.ArgumentParser:
         "(default: create a temporary initialization stub)",
     )
     p.add_argument(
+        "--memory-efficient",
+        action="store_true",
+        help="LinearSpec only: share target vocabulary weights and skip the dummy stub KV pool",
+    )
+    p.add_argument(
         "--token-rank",
         type=Path,
         help="LinearSpec only: response token ordering in safetensors format",
@@ -62,9 +67,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--batched",
         action="store_true",
-        help="Use the experimental 4B text draft kernels across requests on full SM80; "
+        help="Use the experimental 4B draft kernels across requests on full SM80; "
         "set --max-running-requests to 2–32. Off by default.",
     )
+    # Only eval.live_swap creates an isolated two-request experiment.
+    p.add_argument("--pair-plan", type=Path, help=argparse.SUPPRESS)
     p.add_argument("--port", type=int, default=30000)
     p.add_argument(
         "--dry-run",
@@ -136,10 +143,6 @@ def _batch_capacity(args: argparse.Namespace, target: dict[str, Any]) -> int:
         return 1
     if args.method not in ("linearspec", "dflash", "dspark"):
         raise ValueError("--batched requires linearspec, dflash or dspark")
-    if args.multimodal:
-        raise ValueError(
-            "--batched supports text only; omit it for multimodal requests"
-        )
     if args.context_length > 141312:
         raise ValueError("--batched supports context lengths up to 141312")
     if args.head_backend == "torch":
@@ -182,8 +185,26 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
     target_path, target = _model(args.target, "--target")
     validate_target(target)
     method = args.method
+    if args.memory_efficient and method != "linearspec":
+        raise ValueError("--memory-efficient requires --method linearspec")
+    if args.pair_plan and (
+        method != "linearspec"
+        or args.batched
+        or args.multimodal
+        or args.max_running_requests != 2
+        or not args.pair_plan.is_file()
+        or target.get("hidden_size") != 2560
+        or args.head_backend != "persistent"
+    ):
+        raise ValueError(
+            "Live pairs require 4B text, persistent LinearSpec replay, two requests and a local plan"
+        )
     capacity = _batch_capacity(args, target)
     env = {
+        "LINEAR_SPEC_PAIR_PLAN": (
+            str(args.pair_plan.resolve()) if args.pair_plan else ""
+        ),
+        "LINEAR_SPEC_MEMORY_EFFICIENT": str(int(args.memory_efficient)),
         "LINEAR_SPEC_BATCHED": str(int(args.batched)),
         "LINEAR_SPEC_BATCH_MAX": str(capacity),
         "HF_HUB_OFFLINE": "1",
@@ -264,6 +285,10 @@ def server_config(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
             draft, cfg = _model(args.stub, "--stub", stub_target=target)
         if STUB_MARKER in cfg:
             argv += ["--speculative-draft-load-format", "dummy"]
+        elif args.memory_efficient:
+            raise ValueError(
+                "--memory-efficient requires the default or prepared dummy stub"
+            )
     elif args.batched and any(
         cfg.get(k) != n
         for k, n in (

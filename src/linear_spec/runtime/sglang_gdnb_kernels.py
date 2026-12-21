@@ -37,6 +37,7 @@ def _check_reservations(
     RIDX,
     MIDX,
     UPPER,
+    DELTA,
     R2T,
     TAIL,
     OK,
@@ -68,6 +69,10 @@ def _check_reservations(
     valid = (r >= 0) & (r < nreq) & (m >= 0) & (m < nslot)
     valid &= (a >= 0) & (a < 248320) & (t >= 1) & (t <= max_t)
     valid &= (t <= width - 16) & (t <= tl.load(UPPER + b))
+    if DELTA is not None:
+        # UPPER can exceed the actual T. The lifted text key must still have
+        # a nonnegative rotary coordinate; the reservation uses unshifted T.
+        valid &= t - 1 + tl.load(DELTA + b) >= 0
     if (valid == 0) | duplicate:
         tl.atomic_xchg(OK, 0)
         return
@@ -109,9 +114,19 @@ def check_inputs(
     slots: int,
     max_t: int,
     longest: int,
+    *,
+    delta: Tensor | None = None,
 ) -> None:
     """Stream-ordered checks; no device-to-host read in the serving loop."""
     bs = t.numel()
+    if delta is not None and (
+        delta.ndim != 1
+        or delta.numel() < bs
+        or not delta.is_contiguous()
+        or delta.device != t.device
+        or delta.dtype != torch.int32
+    ):
+        raise ValueError("Expected a packed M-RoPE control row covering the live batch")
     tail.zero_()
     ok.fill_(1)
     _check_reservations[(bs,)](
@@ -120,6 +135,7 @@ def check_inputs(
         ridx,
         midx,
         upper,
+        delta,
         r2t,
         tail,
         ok,

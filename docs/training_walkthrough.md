@@ -2,7 +2,7 @@
 
 This walkthrough connects the existing commands in one Bash session. It uses **Qwen3.5-2B** on a native BF16 CUDA GPU and local files. For a first check with no model or data, use the [CPU example](quickstart.md). For a two-update run with tokenized data, use [train_local.py](single_gpu.md) instead. Do not run all three guides into the same directory.
 
-The commands below follow the paper's phase order and peak learning rates. They use **one document per update**, offline captures and smaller anchor budgets. See the [paper recipe](paper_training_recipe.md) for the original sampling, packing and precision settings. Matching the epoch counts is not enough to recover the paper's checkpoints or results.
+The commands below follow the paper's phase order and peak learning rates. They use **one document per update**, offline captures and smaller anchor budgets. For several documents per update, keep the same captures and switch to [packed training](packing.md). See the [paper recipe](paper_training_recipe.md) for the original sampling, packing and precision settings. Matching the epoch counts is not enough to recover the paper's checkpoints or results.
 
 ## 1. Set up the target and file paths
 

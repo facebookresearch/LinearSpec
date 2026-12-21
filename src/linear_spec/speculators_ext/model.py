@@ -130,7 +130,7 @@ class LinearSpecDraftModel(DFlashDraftModel):
         if self.use_draft_vocab:
             raise ValueError("Expected the full verifier vocabulary")
         self._checkpoint_blocks = False
-        self._paper_version: Literal["v2", "v3"] | None = None
+        self._paper_version: Literal["v2", "v3", "dspark-v3"] | None = None
         self._target_dims: dict[int, GDNDims] = {}
         self.top = nn.ModuleList()
         self.slot_embedding = None
@@ -263,13 +263,26 @@ class LinearSpecDraftModel(DFlashDraftModel):
         """Opt in before checkpointing and DDP, without changing checkpoint keys."""
         from .paper_loss import paper_version
 
-        if self._paper_version is not None:
-            return self._paper_version
         version = paper_version(self.config)
         if not self.top or version is None:
             raise ValueError(
                 "Paper training needs a supported 2B, 4B or 9B LinearSpec recipe"
             )
+        return self._enable_compiled_training(version)
+
+    def enable_dspark_training(self) -> str:
+        """Opt in to the paper's DSpark V3 path before checkpointing and DDP."""
+        from .dspark_loss import is_dspark_recipe
+
+        if not is_dspark_recipe(self.config) or not isinstance(self.markov, MarkovHead):
+            raise ValueError("Expected a supported 2B, 4B or 9B DSpark recipe")
+        return self._enable_compiled_training("dspark-v3")
+
+    def _enable_compiled_training(
+        self, version: Literal["v2", "v3", "dspark-v3"]
+    ) -> str:
+        if self._paper_version is not None:
+            return self._paper_version
         if (
             not self.verifier_lm_head.weight.is_cuda
             or not torch.cuda.is_bf16_supported(including_emulation=False)
@@ -280,7 +293,8 @@ class LinearSpecDraftModel(DFlashDraftModel):
                 "Select the training backend before enabling gradient checkpointing"
             )
         self._paper_version = version
-        self._compiled_anchor_gap = torch.compile(_anchor_gap)
+        if self.top:
+            self._compiled_anchor_gap = torch.compile(_anchor_gap)
         self._set_block_checkpointing(False)
         # The research code compiles the training forward, not the evaluation
         # backbone or the DDP wrapper. Compile only this instance on opt-in.
@@ -838,6 +852,16 @@ class LinearSpecDraftModel(DFlashDraftModel):
             full, sliding, anchors, valid = self._build_attention_mask(
                 loss_mask, max_anchors, document_ids, input_ids.device
             )
+            if (
+                self._paper_version == "dspark-v3"
+                and self._attn_impl == "simple_flex_attention"
+                and anchors.numel() * self.block_size < 128
+            ):
+                from .dspark_loss import pad_short_queries
+
+                full, sliding, anchors, valid = pad_short_queries(
+                    self, document_ids, anchors, valid
+                )
         else:
             if self.training or not self.top:
                 raise ValueError(
@@ -847,6 +871,69 @@ class LinearSpecDraftModel(DFlashDraftModel):
                 raise ValueError("Cannot enable a pointer missing from the checkpoint")
             anchors = reads.anchors
             valid = torch.ones_like(anchors, dtype=torch.bool)
+        if self._paper_version == "dspark-v3":
+            # The embedding hook breaks the compiled graph. Keep rotary coordinates,
+            # decoder and Markov lookup together after that break, as in training.
+            # Moving the decoder to _run_dflash changes compiled BF16 rounding.
+            # The base model already checkpoints the six decoder layers.
+            n, block = anchors.numel(), self.block_size
+            token_ids = torch.full(
+                (1, n * block),
+                self.mask_token_id,
+                device=input_ids.device,
+                dtype=torch.long,
+            )
+            token_ids[:, ::block] = input_ids[:, anchors]
+            x = self.embed_tokens(token_ids)
+            context = self.hidden_norm(self.fc(hidden_states))
+            block_positions = get_base_indices_for_anchored_blocks(
+                position_ids[0, anchors], block
+            )
+            pos = torch.cat([position_ids, block_positions.unsqueeze(0)], dim=1)
+            rotary = self.rotary_emb(hidden_states, pos)
+            indices = get_base_indices_for_anchored_blocks(anchors, block)
+            previous = (indices - 1) % total
+            if target_ids is not None:
+                targets = target_ids[:, previous].long()
+            elif verifier_last_hidden_states is not None:
+                from .dspark_loss import verifier_argmax
+
+                targets = verifier_argmax(
+                    verifier_last_hidden_states,
+                    previous,
+                    self.verifier_norm,
+                    self.verifier_lm_head,
+                )
+            else:
+                raise ValueError("Missing target labels")
+            for i, layer in enumerate(self.layers):
+                x = layer(
+                    hidden_states=x,
+                    target_hidden=context,
+                    attention_mask=(
+                        sliding if i in self.sliding_window_indices else full
+                    ),
+                    position_ids=pos,
+                    use_cache=False,
+                    position_embeddings=rotary,
+                )
+            hidden = self.norm(x)
+            tokens = input_ids[0, indices].view(n, block)
+            prev = torch.cat([tokens[:, :1], tokens[:, :-1]], dim=1)
+            low = (
+                self.markov.prev_embeddings(prev)
+                .to(self.markov.markov_w2.weight.dtype)
+                .reshape(1, n * block, -1)
+            )
+            aligned = loss_mask.bool().clone()[:, indices]
+            aligned = aligned * valid.repeat_interleave(block).unsqueeze(0).to(
+                aligned.dtype
+            )
+            aligned &= document_ids[:, indices] == document_ids[
+                :, anchors
+            ].repeat_interleave(block, dim=1)
+            aligned[:, ::block] = 0
+            return _Blocks(hidden, indices, aligned, targets, low, None, None)
         text_axis = position_ids[0, 0] if position_ids.ndim == 3 else position_ids[0]
         block_positions = get_base_indices_for_anchored_blocks(
             text_axis[anchors], self.block_size
@@ -977,6 +1064,23 @@ class LinearSpecDraftModel(DFlashDraftModel):
             target_ids,
             max_anchors,
         )
+        if self._paper_version == "dspark-v3":
+            from .dspark_loss import compute_dspark_loss
+
+            # Pass the lookup result explicitly across the loss boundary.
+            # Keep its gradient connected to W1, with W2 as a separate input.
+            loss, metrics = compute_dspark_loss(
+                b.hidden,
+                self.lm_head,
+                b.targets,
+                b.aligned,
+                self.block_size,
+                low=b.low,
+                low_head=self.markov.markov_w2,
+                rows=ce_rows,
+                dpace_alpha=dpace_alpha,
+            )
+            return None, loss, metrics
         if self._paper_version is None:
             score = compute_metrics_from_hidden
             options = {}

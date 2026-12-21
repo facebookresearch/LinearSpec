@@ -37,11 +37,12 @@ def batch_limit(max_context: int, backend: str) -> int:
         raise ValueError("Batched LinearSpec requires the persistent SM80 head")
     if not BLOCK < max_context <= MAX_CONTEXT:
         raise ValueError(f"Batched LinearSpec context length must be 17..{MAX_CONTEXT}")
-    if (
-        os.environ.get("LINEAR_SPEC_MULTIMODAL") == "1"
-        or os.environ.get("LINEAR_SPEC_MROPE") == "1"
-    ):
-        raise ValueError("Batched LinearSpec currently supports text only")
+    mm = os.environ.get("LINEAR_SPEC_MULTIMODAL", "0")
+    if mm not in ("0", "1") or os.environ.get("LINEAR_SPEC_MROPE", "0") != mm:
+        raise ValueError(
+            "Enable LINEAR_SPEC_MULTIMODAL and LINEAR_SPEC_MROPE together for "
+            "batched LinearSpec, or disable both for text only"
+        )
     return int(raw)
 
 
@@ -158,6 +159,8 @@ def _check_pools(base: SGLangGDNDrafter) -> None:
 
 
 class BatchedGDNDrafter:
+    mdelta: Tensor | None = None
+
     def __init__(self, base: SGLangGDNDrafter, max_b: int) -> None:
         if type(max_b) is not int or max_b not in BATCH_CAPS:
             raise ValueError(f"Expected a batch cap in {BATCH_CAPS}")
@@ -181,8 +184,13 @@ class BatchedGDNDrafter:
         self.ridx = torch.zeros_like(self.anchor)
         self.midx = torch.zeros_like(self.anchor)
         self.out = torch.zeros(max_b, BLOCK - 1, dtype=torch.long, device=dev)
-        # Host length upper bound (zero = padding), split width/count.
-        self.ctl = torch.zeros(3, max_b, dtype=torch.int32, device=dev)
+        # Physical length bound (zero = padding), split width/count and, only
+        # for multimodal serving, a signed offset in the same pinned transfer.
+        self.ctl = torch.zeros(
+            4 if base.mrope else 3, max_b, dtype=torch.int32, device=dev
+        )
+        if base.mrope:
+            self.mdelta = self.ctl[3]
         self._pinned = [
             torch.zeros_like(self.ctl, device="cpu", pin_memory=True) for _ in range(4)
         ]
@@ -331,8 +339,12 @@ class BatchedGDNDrafter:
         return x, self._lin(act, h.attn_down_w, split=True)
 
     def pass_b(self, nb: int) -> tuple[Tensor, Tensor]:
-        """One contiguous 16-row block per request, at its own text positions."""
+        """Draft text after prefill. All three M-RoPE axes coincide here."""
+        # Shift only the rotary coordinates, including the inverse at T - 1.
+        # The lift, attention, causal mask and pointer still address physical T.
         positions = self.t32[:nb].long()
+        if self.mdelta is not None:
+            positions = positions + self.mdelta[:nb]
         pos = (positions[:, None] + self.base.arange).reshape(-1)
         x = self._lift_rows(nb, positions)
         down = None
@@ -396,17 +408,30 @@ class BatchedGDNDrafter:
     ) -> None:
         if len(upper) != bs:
             raise ValueError("Expected one length bound per request")
-        if deltas is not None:
-            raise ValueError("Batched LinearSpec currently supports text only")
+        if self.mdelta is not None:
+            if deltas is None or len(deltas) != bs:
+                raise ValueError(
+                    "Expected one M-RoPE delta per live request (zero for text)"
+                )
+        elif deltas is not None:
+            raise ValueError("Unexpected M-RoPE deltas for a text-only drafter")
         for i, t in enumerate(upper):
             if type(t) is not int or not 1 <= t <= self.base.max_context + BLOCK:
                 raise ValueError(f"Invalid LinearSpec prefix length bound: {t}")
             # The scheduler may supply a conservative next-verification bound.
             t = min(t, self.base.max_context)
+            if deltas is not None:
+                d = deltas[i]
+                if type(d) is not int or not 1 - t <= d <= MAX_CONTEXT:
+                    raise ValueError("Invalid M-RoPE delta for the committed prefix")
+                host[3, i] = d
             chunk, count = self.splits[self.base.bucket(t)]
             host[0, i], host[1, i], host[2, i] = t, chunk, count
         if nb > bs:
-            host[:, bs:nb].zero_()
+            # Padding reads a copy of request zero, but never writes its KV.
+            host[:3, bs:nb].zero_()
+            if deltas is not None:
+                host[3, bs:nb].fill_(deltas[0])
 
     @torch.inference_mode()
     def draft(
@@ -457,9 +482,11 @@ class BatchedGDNDrafter:
             b.src_state[30].shape[0],
             b.max_context,
             max(t_upper),
+            delta=self.mdelta,
         )
         if bs == 1:
-            b._draft_single(*inputs, min(t_upper[0], b.max_context), out[0], 0)
+            delta = deltas[0] if deltas is not None else 0
+            b._draft_single(*inputs, min(t_upper[0], b.max_context), out[0], delta)
             return
         for dst, src in zip(
             (self.t32, self.anchor, self.ridx, self.midx), inputs, strict=True

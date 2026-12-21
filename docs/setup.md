@@ -59,11 +59,14 @@ python -m pip install --dry-run --only-binary=:all: --no-deps 'cuda-tile==1.6.0r
 python -m pip install --only-binary=cuda-tile -e '.[serve]'
 python -m pip check
 python -m linear_spec.doctor serve
+python scripts/checks/serving.py
 ```
+
+The last command runs the [serving installation checks](gpu_checks.md) in fresh Python processes. It needs access to the checkout's test files but no verifier or draft. Do not treat passing imports as a replacement for a clean dependency check.
 
 If the first pip command reports **no matching distribution**, stop. Obtain the compatible `1.6.0rc5` wheel from a trusted package source before installing the serving stack, or use the [reference decoder](reference.md) in the training environment. Stable `1.6.0` does **not** satisfy this pin. If you see it in an existing environment, leave that environment alone and use a new dedicated serving venv. Do not bypass the dependency check or downgrade a shared installation. A successful import or server `--dry-run` is not proof of a consistent environment.
 
-For the experimental PyTorch head, replace the last command with `python -m linear_spec.doctor serve-torch`. This mode checks the same SGLang dependencies and native BF16, without the persistent head's SM count or extension toolchain checks. Installing the package does not enable SGLang overrides. See [inference and evaluation](inference.md) for launch commands.
+For the experimental PyTorch head, replace the last two commands with `python -m linear_spec.doctor serve-torch` and `python scripts/checks/serving.py --head-backend torch`. This mode checks the same SGLang dependencies and native BF16, without the persistent head's SM count or extension toolchain checks. Installing the package does not enable SGLang overrides. See [inference and evaluation](inference.md) for launch commands.
 
 ## Preflight and troubleshooting
 

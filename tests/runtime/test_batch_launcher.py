@@ -96,7 +96,6 @@ def test_graph_capacity_covers_scheduler(plan, method):
         ("max_running_requests", 1, "between 2 and 32"),
         ("max_running_requests", 33, "between 2 and 32"),
         ("head_backend", "torch", "persistent"),
-        ("multimodal", True, "text only"),
         ("context_length", 141313, "141312"),
     ],
 )
@@ -124,6 +123,14 @@ def test_fails_closed_on_unsupported_shapes(plan, key, value):
     text[key] = value
     with pytest.raises(ValueError, match="--batched"):
         serve._batch_capacity(args, text)
+
+
+def test_batched_image_inputs_use_mrope_only_in_inherited_worker(plan):
+    args, _ = plan
+    args.batched = args.multimodal = True
+    _, env = serve.server_config(args)
+    assert env["LINEAR_SPEC_MULTIMODAL"] == env["LINEAR_SPEC_MROPE"] == "1"
+    assert env["LINEAR_SPEC_BATCHED"] == "1"
 
 
 def test_reject_unsupported_baseline_projection(plan):

@@ -3,8 +3,9 @@
 Launch the [capture trainer](training.md) with `torchrun` to use PyTorch
 DistributedDataParallel (DDP). Each process holds a complete draft, its frozen
 verifier tensors and its own optimizer. Each update uses **one document per
-rank**. This is a reference implementation for local experiments, not a
-reproduction of the paper's distributed batching, schedule or throughput.
+rank** by default. Use [packed training](packing.md) for one fixed-width
+sequence of whole documents per rank. Neither path streams captures from
+a separate cluster or shards a sequence across multiple hosts.
 
 ## Two GPUs
 
@@ -35,8 +36,8 @@ For two updates in one epoch, provide at least four eligible documents.
 visible device list. Set `CUDA_VISIBLE_DEVICES` before launch if needed; the
 same list must be visible to every process. Choose `--nproc-per-node` no
 larger than that list. This trainer supports one node, not model sharding.
-Plain `python scripts/train/train.py ...` uses one device and one document
-per update. It applies the same eligibility filter before the first shuffle
+Without `torchrun` or `--pack-length`, `python scripts/train/train.py ...`
+uses one device and one document per update. It applies the same eligibility filter before the first shuffle
 and computes the schedule using only eligible documents.
 
 The [recipe table](training.md#choose-a-recipe-and-capture-the-right-layers)
@@ -47,6 +48,9 @@ choose a new `--output`. Keep the verifier and layer layout fixed. The draft
 restores its lift and mask ID, not optimizer state, epoch, RNG or schedule.
 
 ## Which documents and gradients contribute?
+
+The following sampler and schedule describe the default, **unpacked** CLI.
+For `--pack-length`, see [pack selection and update counts](packing.md).
 
 1. Rank 0 sorts the capture filenames and reads their loss masks. A document
    needs a supervised position before the final `block_size` tokens. Empty,

@@ -1,6 +1,6 @@
 # Batched fused DFlash and DSpark
 
-Use `--batched` for the **fused** `dflash` and `dspark` draft forwards. This path targets greedy Qwen3.5-4B text serving on one full A100 (SM80, 108 SMs) with the six-layer, 9,216-wide feed-forward baseline recipe. It is not `stock-dflash` or SGLang's native DSPARK implementation. The launcher defaults to one running request.
+Use `--batched` for the **fused** `dflash` and `dspark` draft forwards. This path targets greedy Qwen3.5-4B text and [image-conditioned serving](batched_mm.md) on one full A100 (SM80, 108 SMs) with the six-layer, 9,216-wide feed-forward baseline recipe. It is not `stock-dflash` or SGLang's native DSPARK implementation. The launcher defaults to one running request.
 
 Prepare the local target and converted baseline directories as in [Local inference](inference.md#optional-comparisons). Start one server at a time in the serving environment:
 
