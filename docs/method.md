@@ -6,7 +6,9 @@ Suppose the target has processed positions through `a − 1` and chosen the toke
 
 ## Follow Figure 2 in the implementation
 
-The numbers in the [architecture diagram](../README.md#how-it-works) follow [Figure 2 of the paper](https://arxiv.org/pdf/2612.02985#page=3). Steps 1–3 run once for the block. Steps 4–5 repeat for each proposal. Verification belongs to the target, not the drafter.
+The [architecture diagram](assets/architecture.svg) follows [Figure 2 of the paper](https://arxiv.org/pdf/2612.02985#page=3). Read the upper row as the frozen target and the lower row as the drafter. The left panel shows the fusion layer, separate six-layer stack, growing KV cache and prompt prefill used by the paper's DFlash and DSpark baselines. LinearSpec replaces that path with reads from the target.
+
+Solid blue arrows carry recurrent state. Dashed blue arrows read the attention cache, and dotted arrows collect the newest KV and convolution rows. The return arrow from the proposals to the head is the previous token, not a write into target memory. Steps 1–3 run once per block; steps 4–5 repeat for each proposal. Only the target verifies and commits.
 
 | Step | What to inspect | Code |
 | --- | --- | --- |
@@ -19,7 +21,7 @@ The numbers in the [architecture diagram](../README.md#how-it-works) follow [Fig
 
 ## Where the block starts
 
-The draft layers start as copies of the target's top four layers. They need both an input for each slot and a memory of everything before the anchor. Those come from different places.
+The draft layers start as copies of the target's top four layers. They need both an input for each slot and a memory of everything before the anchor. Those come from different places. The recurrent states have fixed size, but attending over the prefix, finding successors and scanning for matching token pairs still cost more as the context grows.
 
 | Target | KV rows used by the entry projection | GDN layers continued from target state | Attention layer reading the prefix |
 | --- | --- | --- | --- |

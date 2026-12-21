@@ -1,92 +1,93 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="516" viewBox="0 0 1120 516" role="img" aria-labelledby="title desc">
-  <title id="title">LinearSpec on Qwen3.5-4B: reuse target memory instead of building a draft KV cache</title>
-  <desc id="desc">Adapted from Figure 1 of LinearSpec. At 128K, decode speed gains over DFlash and DSpark are 11.8% and 5.1% on document QA, and 19.4% and 10.1% on GovReport. On a separate set of multi-page documents, LinearSpec commits 3.29 tokens per verification round at 128K, compared with 2.93 for DSpark and 2.75 for DFlash.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="574" viewBox="0 0 1120 574" role="img" aria-labelledby="title desc">
+  <title id="title">LinearSpec on Qwen3.5-4B: read the target’s memory instead of building another cache</title>
+  <desc id="desc">Adapted from Figure 1 with illustrative inputs. At 128K the decode gains over DFlash and DSpark are 11.8% and 5.1% on document QA, and 19.4% and 10.1% on GovReport. On a separate multi-page set, acceptance length at 128K is 3.29 for LinearSpec, 2.93 for DSpark and 2.75 for DFlash.</desc>
   <style>
-    text { font-family: Arial, 'Liberation Sans', sans-serif; fill: #132842; }
-    .bold { font-weight: 700; }
-    .note { fill: #52687f; }
-    .blue { fill: #1458c2; }
-    .slate { fill: #52647a; }
-    .orange { fill: #b94c19; }
-    .rule { stroke: #d7e1ed; stroke-width: 1.5; }
+    text { font-family: 'Times New Roman', 'Liberation Serif', Times, serif; fill: #222222; }
+    .bold { font-weight: bold; }
+    .gray { fill: #555555; }
+    .muted { fill: #6b6b6b; }
+    .orange { fill: #eb6834; }
+    .blue { fill: #2a78d6; }
+    .axis { stroke: #555555; stroke-width: 1.7; fill: none; }
+    .grid { stroke: #e4e4e4; stroke-width: 1.8; }
   </style>
-  <rect width="1120" height="516" rx="18" fill="#fff"/>
-  <rect x="1" y="1" width="1118" height="514" rx="17" fill="none" stroke="#d7e1ed" stroke-width="2"/>
-  <g id="one-prefill">
-    <rect x="16" y="16" width="1088" height="137" rx="11" fill="#f1f6fc"/>
-    <g transform="translate(42 41)" stroke="#496282" stroke-width="2.4" stroke-linejoin="round">
-      <rect x="0" y="0" width="43" height="55" rx="3" fill="#fff"/>
-      <rect x="9" y="7" width="45" height="57" rx="3" fill="#fff"/>
-      <path d="M17 17h27M17 24h20M17 54h28" fill="none"/>
-      <path d="M20 48v-9M30 48V30M40 48V35" stroke="#1966d4" stroke-width="6"/>
-      <rect x="65" y="13" width="64" height="46" rx="5" fill="#e0ebfc"/>
-      <path d="M90 25l18 11-18 11z" fill="#1966d4" stroke="none"/>
-      <path d="M70 66h54" stroke-linecap="round"/>
+  <rect width="1120" height="574" fill="white"/>
+  <g id="a" font-size="30">
+    <text x="17" y="38" class="bold">(a)</text><text x="73" y="38">Long multimodal input, about 128K tokens</text>
+    <!-- Illustrative document pages and subtitled frames, drawn entirely as vectors. -->
+    <g stroke="#aaa" stroke-width="1.5" fill="#fff">
+      <rect x="25" y="73" width="90" height="113"/>
+      <path d="M35 84h59M35 91h31M35 106h7m-7 6h7m-7 6h7m-7 6h7m-7 6h7m-7 6h7m-7 6h7m-7 6h7m-7 6h7" stroke="#777"/>
+      <rect x="49" y="91" width="90" height="113"/>
+      <path d="M58 102h48" stroke="#555" stroke-width="4"/>
+      <path d="M58 111h70M58 116h62M58 177h70M58 182h65M58 187h70M58 192h31"/>
+      <path d="M58 128h70M58 142h70M58 156h70M58 169h72" stroke="#e0e0e0"/>
+      <path d="M66 168v-19m15 19v-27m15 27v-15m15 15v-36" stroke="#2a78d6" stroke-width="7"/>
+      <path d="M73 168v-12m15 12v-16m15 16v-23m15 23v-27" stroke="#eb6834" stroke-width="6"/>
     </g>
-    <text x="109" y="137" text-anchor="middle" font-size="18" class="note">Pages or video</text>
-    <path d="M195 80h38m-9-9 9 9-9 9M441 80h38m-9-9 9 9-9 9M769 80h38m-9-9 9 9-9 9" stroke="#637a96" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <g transform="translate(178 99)">
+      <rect width="211" height="76" fill="#262626"/>
+      <path d="M6 6H206M6 70H206" stroke="white" stroke-width="4" stroke-dasharray="7 9"/>
+      <g fill="#dce9f7"><rect x="5" y="13" width="65" height="50"/><rect x="73" y="13" width="65" height="50"/><rect x="141" y="13" width="65" height="50"/></g>
+      <g fill="#eda55d"><circle cx="42" cy="45" r="9"/><circle cx="110" cy="36" r="9"/><circle cx="178" cy="26" r="9"/></g>
+      <path d="M5 52l18-19 18 17 13-8 16 10v11H5zM73 52l18-19 18 17 13-8 16 10v11H73zM141 52l18-19 18 17 13-8 16 10v11H141z" fill="#829988"/>
+      <path d="M5 48l17 9 21-5 13-3 14 7v7H5zM73 48l17 9 21-5 13-3 14 7v7H73zM141 48l17 9 21-5 13-3 14 7v7H141z" fill="#465f59"/>
+    </g>
     <g text-anchor="middle">
-      <text x="338" y="52" class="bold" font-size="23">Hybrid VLM</text>
-      <g stroke="#758ca7" stroke-width="1.5" fill="#fff">
-        <rect x="267" y="69" width="142" height="8" rx="2"/>
-        <rect x="267" y="82" width="142" height="8" rx="2"/>
-        <rect x="267" y="95" width="142" height="8" rx="2"/>
-      </g>
-      <text x="338" y="131" class="note" font-size="19">One prefill</text>
-      <text x="624" y="52" class="bold" font-size="23">Target memory</text>
-      <g fill="#cbd9ec" stroke="#6c829e" stroke-width="1.5">
-        <rect x="518" y="68" width="34" height="34" rx="4"/>
-        <rect x="559" y="68" width="34" height="34" rx="4"/>
-        <rect x="600" y="68" width="34" height="34" rx="4"/>
-      </g>
-      <path d="M534 69v32M519 85h32M576 69v32M560 85h32M617 69v32M601 85h32" stroke="#fff" stroke-width="2"/>
-      <path d="M655 69v32m12-32v32m12-32v32m12-32v32m12-32v32m12-32v32m12-32v32" stroke="#638aba" stroke-width="9"/>
-      <text x="624" y="131" class="note" font-size="19">GDN states + KV cache</text>
-      <text x="953" y="52" font-size="24" class="bold blue">LinearSpec</text>
-      <rect x="839" y="71" width="12" height="28" rx="2" fill="#19355e"/>
-      <path d="M860 71v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28m14-28v28" stroke="#2269d5" stroke-width="10"/>
-      <text x="953" y="131" class="blue bold" font-size="19">No draft KV cache</text>
+      <text x="282" y="207" font-style="italic" font-size="24">“The sun rises.”</text>
+      <text x="82" y="243" class="muted" font-size="28">pages</text>
+      <text x="282" y="243" class="muted" font-size="28">video + subtitles</text>
+      <rect x="454" y="57" width="143" height="198" rx="11" fill="#fff" stroke="#6b6b6b" stroke-width="3"/>
+      <text x="525" y="91" class="bold">Hybrid</text><text x="525" y="120" class="bold">VLM</text>
+      <path d="M480 138h91M480 194h91" stroke="#8c8c8c" stroke-width="10"/>
+      <path d="M480 152h91M480 166h91M480 180h91M480 208h91M480 222h91M480 236h91" stroke="#e2e2e2" stroke-width="10"/>
+      <rect x="474" y="131" width="103" height="56" fill="none" stroke="#2a78d6" stroke-width="3.5"/>
+      <rect x="630" y="57" width="222" height="198" rx="11" fill="#f7f2e6" stroke="#a08c5b" stroke-width="3"/>
+      <text x="741" y="89" class="bold">Target</text><text x="741" y="117" class="bold">memory</text>
+      <g fill="#a08c5b"><rect x="693" y="128" width="24" height="24" opacity=".55"/><rect x="729" y="128" width="24" height="24" opacity=".70"/><rect x="765" y="128" width="24" height="24" opacity=".85"/></g>
+      <text x="741" y="180" font-size="28">GDN states <tspan font-weight="bold">S</tspan></text>
+      <path d="M665 201h152" stroke="#a08c5b" stroke-opacity=".75" stroke-width="18" stroke-dasharray="12 3.5"/>
+      <text x="741" y="239" font-size="28">KV cache</text>
+      <rect x="885" y="57" width="218" height="198" rx="11" fill="#eaf2fc" stroke="#2a78d6" stroke-width="4"/>
+      <text x="994" y="90" class="bold">LinearSpec</text><text x="994" y="118" class="bold">drafter</text>
+      <path d="M937 138h115" stroke="#2a78d6" stroke-width="17" stroke-dasharray="17 7.5"/>
+      <text x="994" y="174" font-size="28">draft block</text>
+      <rect x="899" y="185" width="190" height="63" stroke="#2a78d6" stroke-width="2" stroke-dasharray="6 4" fill="#fff"/>
+      <text x="994" y="211" font-size="27">no draft</text><text x="994" y="237" font-size="27">KV cache</text>
     </g>
+    <path d="M400 140h30v-7l16 10-16 10v-7h-30z" fill="#6b6b6b"/>
+    <path d="M602 140h8v-7l15 10-15 10v-7h-8zM857 140h8v-7l15 10-15 10v-7h-8z" fill="#a08c5b"/>
   </g>
-  <path d="M550 179V488" class="rule"/>
-  <g id="decode-gain">
-    <text x="33" y="198" font-size="25" class="bold">Decode speed gain</text>
-    <text x="33" y="226" font-size="19" class="note">Page images at 128K tokens</text>
-    <rect x="34" y="246" width="17" height="17" rx="2" fill="#52647a"/>
-    <rect x="211" y="246" width="17" height="17" rx="2" fill="#d2652f"/>
-    <g font-size="19"><text x="60" y="261">vs. DFlash</text><text x="237" y="261">vs. DSpark</text></g>
-    <path class="rule" d="M157 285V451M297 285V451M437 285V451"/>
-    <g text-anchor="end" font-size="20" class="bold">
-      <text x="140" y="325">Doc. QA</text><text x="140" y="419">GovReport</text>
-    </g>
-    <!-- The bars share a zero baseline and a scale of 14 units per percentage point. -->
-    <g fill="#52647a"><rect x="157" y="291" width="165.2" height="25" rx="2"/><rect x="157" y="385" width="271.6" height="25" rx="2"/></g>
-    <g fill="#d2652f"><rect x="157" y="323" width="71.4" height="25" rx="2"/><rect x="157" y="417" width="141.4" height="25" rx="2"/></g>
-    <g class="bold" font-size="20">
-      <text x="333" y="311" class="slate">+11.8%</text><text x="239" y="343" class="orange">+5.1%</text>
-      <text x="439" y="405" class="slate">+19.4%</text><text x="309" y="437" class="orange">+10.1%</text>
-    </g>
-    <g text-anchor="middle" font-size="18"><text x="157" y="480" class="note">0%</text><text x="297" y="480" class="note">10%</text><text x="437" y="480" class="note">20%</text></g>
+  <g id="b" font-size="29">
+    <text x="17" y="299" class="bold">(b)</text><text x="72" y="299">Decode-speed gain, 128K page images</text>
+    <rect x="191" y="329" width="35" height="21" class="gray"/><text x="237" y="349">vs. DFlash</text>
+    <rect x="389" y="329" width="35" height="21" class="orange"/><text x="435" y="349">vs. DSpark</text>
+    <g font-size="30" text-anchor="end"><text x="172" y="421">Doc. QA</text><text x="172" y="520">GovReport</text></g>
+    <!-- One unit of gain is 14 px on both bars; labels are relative decode speed, not AL. -->
+    <g class="gray"><rect x="182" y="380" width="165.2" height="25"/><rect x="182" y="479" width="271.6" height="25"/></g>
+    <g class="orange"><rect x="182" y="418" width="71.4" height="25"/><rect x="182" y="517" width="141.4" height="25"/></g>
+    <path d="M182 371V551" class="axis"/>
+    <text x="358" y="402">+11.8%</text><text x="264" y="440">+5.1%</text>
+    <text x="464" y="501">+19.4%</text><text x="334" y="539">+10.1%</text>
   </g>
-  <g id="acceptance-length">
-    <text x="581" y="198" font-size="25" class="bold">Tokens committed per round</text>
-    <text x="581" y="226" font-size="19" class="note">Multi-page documents · 32 prompts per length</text>
-    <circle cx="591" cy="255" r="7" fill="#1458c2"/>
-    <path d="M761 246l9 16h-18z" stroke="#d2652f" stroke-width="3" fill="#fff"/>
-    <path d="M910 246l9 9-9 9-9-9z" fill="#52647a"/>
-    <g font-size="19"><text x="607" y="261" class="blue bold">LinearSpec</text><text x="778" y="261" class="orange">DSpark</text><text x="928" y="261" class="slate">DFlash</text></g>
-    <path class="rule" d="M638 315H995M638 360H995M638 405H995M638 450H995"/>
-    <g font-size="18" text-anchor="end"><text x="624" y="321" class="note">4.0</text><text x="624" y="366" class="note">3.5</text><text x="624" y="411" class="note">3.0</text><text x="624" y="456" class="note">2.5</text></g>
-    <!-- Context length on a log2 axis. AL values are rounded to three decimals in the paper plotting data. -->
+  <g id="c" font-size="29">
+    <text x="602" y="299" class="bold">(c)</text><text x="654" y="299">AL, multi-page documents</text>
+    <path class="grid" d="M668 368h427M668 446h427"/>
+    <path class="axis" d="M668 331V524h427M660 368h8m-8 78h8m-8 78h8M688 524v8m190-8v8m95-8v8m95-8v8"/>
+    <g text-anchor="end"><text x="652" y="378">4</text><text x="652" y="456">3</text><text x="652" y="533">2</text></g>
+    <text text-anchor="middle" transform="translate(613 431) rotate(-90)">AL</text>
+    <g text-anchor="middle"><text x="688" y="559">8K</text><text x="878" y="559">32K</text><text x="973" y="559">64K</text><text x="1068" y="559">128K</text></g>
+    <!-- Context length is logarithmic, base 2. y = 524 - 78 * (AL - 2). -->
     <g fill="none" stroke-linejoin="round">
-      <polyline id="dflash" points="656,313.47 816,325.98 896,386.10 976,427.32" stroke="#52647a" stroke-width="3.5"/>
-      <polyline id="dspark" points="656,288.81 816,306.36 896,360.36 976,411.39" stroke="#d2652f" stroke-width="3.5"/>
-      <polyline id="linearspec" points="656,314.46 816,287.37 896,328.41 976,379.26" stroke="#1458c2" stroke-width="5"/>
+      <polyline id="dflash" points="688,366.674 878,377.516 973,429.62 1068,465.344" stroke="#555555" stroke-width="3.6"/>
+      <polyline id="dspark" points="688,345.302 878,360.512 973,407.312 1068,451.538" stroke="#eb6834" stroke-width="3.6"/>
+      <polyline id="linearspec" points="688,367.532 878,344.054 973,379.622 1068,423.692" stroke="#2a78d6" stroke-width="6"/>
     </g>
-    <g fill="#52647a" stroke="#fff" stroke-width="1.5"><path d="M656 303l10 10-10 10-10-10zM816 317l9 9-9 9-9-9zM896 377l9 9-9 9-9-9zM976 418l9 9-9 9-9-9z"/></g>
-    <g stroke="#d2652f" stroke-width="3" fill="#fff"><path d="M656 280l8 15h-16zM816 298l8 15h-16zM896 352l8 15h-16zM976 403l8 15h-16z"/></g>
-    <g fill="#1458c2" stroke="#fff" stroke-width="2"><circle cx="656" cy="314.46" r="7"/><circle cx="816" cy="287.37" r="7"/><circle cx="896" cy="328.41" r="7"/><circle cx="976" cy="379.26" r="7"/></g>
-    <g font-size="20" class="bold"><text x="1005" y="385" class="blue">3.29</text><text x="1005" y="414" class="orange">2.93</text><text x="1005" y="441" class="slate">2.75</text></g>
-    <g font-size="18" text-anchor="middle"><text x="656" y="480" class="note">8K</text><text x="816" y="480" class="note">32K</text><text x="896" y="480" class="note">64K</text><text x="976" y="480" class="note">128K</text></g>
+    <path d="M688 358l9 9-9 9-9-9zM878 369l9 9-9 9-9-9zM973 421l9 9-9 9-9-9zM1068 456l9 9-9 9-9-9z" class="gray" stroke="#fff" stroke-width="1.6"/>
+    <path d="M688 337l9 15h-18zM878 352l9 15h-18zM973 399l9 15h-18zM1068 443l9 15h-18z" fill="white" stroke="#eb6834" stroke-width="3.7"/>
+    <g class="blue" stroke="#fff" stroke-width="2.3"><circle cx="688" cy="367.532" r="8"/><circle cx="878" cy="344.054" r="8"/><circle cx="973" cy="379.622" r="8"/><circle cx="1068" cy="423.692" r="8"/></g>
+    <g class="bold" font-size="28"><text x="686" y="329" class="orange">DSpark</text><text x="840" y="329" class="blue">LinearSpec</text><text x="696" y="402" class="gray">DFlash</text></g>
+    <rect x="680" y="419" width="239" height="94" fill="#fff"/>
+    <g font-size="25"><text x="686" y="445" class="blue">AL at 128K:</text><text x="686" y="475" class="blue">+12.2% vs. DSpark</text><text x="686" y="505" class="blue">+19.4% vs. DFlash</text></g>
   </g>
 </svg>
