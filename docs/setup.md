@@ -12,7 +12,8 @@ source .venv-core/bin/activate
 python -m pip install -e '.[test]'
 python -m pip check
 python -m linear_spec.doctor core
-python -m pytest -q tests/integration/test_lift.py
+python examples/one_round.py
+python -m pytest -q tests/integration/test_lift.py tests/integration/test_one_round.py
 ```
 
 This check uses small synthetic tensors. It does not need a GPU, model weights, a hosted service or a data download. The full training and serving paths require additional packages.

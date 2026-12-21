@@ -49,16 +49,28 @@ Two lookups help with repeated spans such as names and table entries:
 
 ## Worked example: where acceptance stops
 
-Treat each letter as one token. The vertical bar separates the processed prefix from the anchor. Assume the displayed `A B` is the most recent earlier match.
+With the [core dependencies](setup.md#core-cpu-check) installed, run either trace from the repository root. No tokenizer, GPU or model download is needed.
+
+```bash
+python examples/one_round.py
+python examples/one_round.py --accept-all
+```
+
+[The example](../examples/one_round.py) uses the actual `path_pointer` and `acceptance` helpers. It takes every pointer suggestion and supplies fixed target predictions to isolate the decision rule. It does **not** run a trained head, compute attention or measure speed. A trained drafter can choose a different token from the pointer's candidate.
+
+Each letter represents one token. `X` separates the earlier span from the new one. The vertical bar separates the processed prefix from the anchor.
 
 ```text
 Processed prefix         | Anchor   Slot 1   Slot 2   Slot 3
-... A B C D F ... A      |   B
+A B C D F X A            |   B
 Draft                    |            C        D        F
 Target's greedy choice   |            C        D        E
                                       yes      yes      stop
 ```
 
-At slot 1, the pointer can suggest `C` from the earlier `A B C`. At slot 2, it can use the proposed `C` to look up `B C`. The target accepts `C D` but chooses `E` instead of `F`. The rest of the draft is discarded, even if a later token happened to match. `E` becomes the next anchor.
+The last two tokens are `A B`. In the earlier occurrence, `C` came next. Once `C` is proposed, the pointer can match `B C` and suggest `D`, then match `C D` and suggest `F`. This lookup uses token IDs. It differs from the attention-based successor read, which matches keys and returns values.
 
-The [offline acceptance calculation](../src/linear_spec/eval/tau.py) counts `1 + leading matches`, so this round scores **3**, not 2 or 16. The extra token comes from the target. Offline evaluation uses recorded continuations, whereas serving feeds the head its own proposals and pays for drafting and verification. To measure the effect on tokens per second, follow the [inference guide](inference.md).
+- **Default:** the target accepts `C D` but predicts `E` instead of `F`. It discards the rejected suffix. `E` becomes the next anchor, so the output is `C D E`.
+- **`--accept-all`:** the target agrees with `C D F` and adds `G`. The output is `C D F G`, so acceptance length is 4. Both traces assume enough remaining budget and no end-of-sequence token.
+
+The [offline acceptance calculation](../src/linear_spec/eval/tau.py) counts `1 + leading matches`, so the default example scores **3**, not 2 or 16. The extra token comes from the target. Offline evaluation uses recorded continuations, whereas serving feeds the head its own proposals and pays for drafting and verification. To measure the effect on tokens per second, follow the [inference guide](inference.md).

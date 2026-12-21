@@ -13,8 +13,8 @@
     .interval { fill: none; stroke-width: 4; stroke-linecap: round; }
   </style>
   <rect width="1120" height="552" fill="#fff"/>
-  <text x="30" y="47" class="title">LinearSpec: relative decode speed</text>
-  <text x="1090" y="46" text-anchor="end" class="note">Qwen3.5-4B · batch 1</text>
+  <text x="30" y="47" class="title">Where does LinearSpec help?</text>
+  <text x="1090" y="46" text-anchor="end" class="note">Decode speed · Qwen3.5-4B · batch 1</text>
   <g font-size="27">
     <circle cx="43" cy="90" r="10" fill="#555"/><text x="67" y="99">vs. DFlash</text>
     <path d="M264 77l12 22h-24z" fill="#eb6834"/><text x="289" y="99">vs. DSpark</text>
@@ -23,11 +23,14 @@
   </g>
   <rect x="15" y="248" width="1090" height="119" rx="8" fill="#eff6ff"/>
   <path d="M15 122h1090M15 488h1090" stroke="#d9e1eb" stroke-width="2"/>
-  <!-- Relative decode-speed difference in percentage points: x = 464 + 10 * value. -->
+  <!-- Relative decode-speed gain in percent: x = 464 + 10 * value. -->
   <path d="M364 134v342M564 134v342M664 134v342M764 134v342M864 134v342" stroke="#d5dfeb" stroke-width="2" stroke-dasharray="5 6"/>
   <path d="M464 131V481" stroke="#68829f" stroke-width="3"/>
   <g class="label"><text x="32" y="179">Short text</text><text x="32" y="300" style="fill:#155fba">Page images</text><text x="32" y="420">Long text</text></g>
   <g><text x="32" y="215" class="note">150 prompts</text><text x="32" y="336" class="note">128K · 160 prompts</text><text x="32" y="456" class="note">128K · 70 prompts</text></g>
+  <!-- Repeat the legend shapes next to the values for grayscale and narrow displays. -->
+  <g fill="#555"><circle cx="941" cy="165" r="8"/><circle cx="941" cy="285" r="8"/><circle cx="941" cy="405" r="8"/></g>
+  <path d="M941 201l10 18h-20zM941 321l10 18h-20zM941 441l10 18h-20z" fill="#eb6834"/>
   <!-- One row per estimate. Explicit end caps identify the bounds independently of color. -->
   <g id="short-dflash">
     <path d="M447 165H493M447 157v16M493 157v16" class="interval" stroke="#555"/>

@@ -105,6 +105,19 @@ tokens each step. Both are teacher-forced diagnostics, not served throughput.
 Use greedy target completions for a greedy acceptance estimate. Two updates
 check the pipeline, not final draft quality.
 
+## Check the saved draft against plain decoding
+
+If you used a local target with its tokenizer, you can reload the saved draft in the **training** environment without rerunning capture or starting a server. Keep `MODEL` and `RUN` from the command above:
+
+```bash
+python -m linear_spec.runtime.reference --target "$MODEL" --draft "$RUN/short" \
+  --prompt 'The first five prime numbers are' --max-new 8 --device cpu --check-greedy
+```
+
+This uses FP32 on CPU and requires space for both models. Use `--device auto` for native BF16 CUDA when available. The command runs the two decoding paths and compares their output IDs. `greedy_match` checks the **verified output**, not the fraction of proposals the target accepted. Even a draft with zero accepted proposals can pass this check. On a mismatch the command reports `first_mismatch` and exits with status 1. See [the result fields](reference.md#read-the-result).
+
+The random verifier in [the tiny CPU training example](quickstart.md) has no tokenizer. Use its offline `anchors.jsonl` instead of passing it a text prompt.
+
 ## Training backend and measurements
 
 The default [backend selection](training.md#choose-a-training-backend) uses the paper training path on supported CUDA LinearSpec layouts with whole-block chunks. For an explicit comparison, run the same splits and seed with `--backend paper` and `--backend reference` in separate new directories. Use the same `--ce-rows` on both sides. Check `stages.train.backend`, `stages.train.paper_version` and `stages.train.ce_rows` in the report. The optional final text generation always uses the reference decoder.

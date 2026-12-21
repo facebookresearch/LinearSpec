@@ -1,61 +1,80 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="510" viewBox="0 0 1120 510" role="img" aria-labelledby="title desc">
-  <title id="title">One LinearSpec round: reuse the target’s memory, then verify</title>
-  <desc id="desc">The target shares GDN states and KV cache with the drafter. Four inherited layers run once. The drafter proposes C, D, F. The target accepts C and D but supplies E instead of F. This round commits C, D, E.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="674" viewBox="0 0 1120 674" role="img" aria-labelledby="title desc">
+  <title id="title">One LinearSpec round: find a repeated pair and verify its continuation</title>
+  <desc id="desc">The target has already processed A B C D F X A and chosen the anchor B. The pointer looks up A B in the prefix and suggests C. Repeating the lookup gives D and F. In this example the target accepts C and D, replaces F with E and commits C D E.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, 'Liberation Sans', sans-serif; fill: #172438; }
-    .heading { font-weight: 700; font-size: 37px; }
-    .label { font-size: 30px; }
-    .small { font-size: 27px; }
-    .muted { fill: #485b73; }
-    .token { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; font-weight: 700; font-size: 46px; }
-    .blue { fill: #155fba; }
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, 'Liberation Sans', sans-serif; fill: #182b41; }
+    .heading { font-size: 35px; font-weight: 700; }
+    .body { font-size: 29px; }
+    .hint { font-size: 27px; fill: #415772; }
+    .token { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; font-size: 42px; font-weight: 700; }
+    .blue { fill: #145bb1; }
     .purple { fill: #634295; }
+    .white { fill: white; }
+    .track { stroke: #cfdbeb; stroke-width: 2; }
   </style>
-  <rect width="1120" height="510" fill="#fff"/>
-  <path d="M464 32v446" stroke="#dce3eb" stroke-width="2"/>
-  <g id="memory">
-    <text x="32" y="59" class="heading">One prompt prefill</text>
-    <rect x="32" y="92" width="394" height="158" rx="13" fill="#faf5e9" stroke="#dccca8" stroke-width="2"/>
-    <text x="56" y="136" class="label" font-weight="700">Target memory</text>
-    <g fill="#a08c5b">
-      <rect x="58" y="156" width="33" height="33" rx="3" opacity=".58"/>
-      <rect x="100" y="156" width="33" height="33" rx="3" opacity=".79"/>
-      <rect x="142" y="156" width="33" height="33" rx="3"/>
+  <rect width="1120" height="674" fill="white"/>
+  <g id="round" text-anchor="middle">
+    <rect x="19" y="18" width="333" height="108" rx="12" fill="#faf5e9"/>
+    <rect x="392" y="18" width="334" height="108" rx="12" fill="#e7f2ff"/>
+    <rect x="766" y="18" width="335" height="108" rx="12" fill="#f2ecfa"/>
+    <path d="M357 72h28m-10-10 10 10-10 10M731 72h28m-10-10 10 10-10 10" fill="none" stroke="#59708a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <g font-size="31" font-weight="700">
+      <text x="185" y="62" style="fill:#705725">Target memory</text>
+      <text x="559" y="62" class="blue">4 inherited layers</text>
+      <text x="933" y="62" class="purple">Head + pointer</text>
     </g>
-    <path d="M217 173h182" stroke="#aa9362" stroke-width="32" stroke-dasharray="15 5.8"/>
-    <text x="116" y="226" class="small" text-anchor="middle">GDN states</text>
-    <text x="308" y="226" class="small" text-anchor="middle">KV cache</text>
-    <path d="M74 251v70m-12-12 12 12 12-12" fill="none" stroke="#2a78d6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="104" y="295" class="small blue">Read in place</text>
-    <rect x="32" y="332" width="394" height="145" rx="13" fill="#edf5ff" stroke="#afcff4" stroke-width="2"/>
-    <text x="56" y="375" class="label blue" font-weight="700">LinearSpec</text>
-    <text x="55" y="416" class="small">4 layers → up to 15 tokens</text>
-    <text x="55" y="454" class="small">No second KV cache</text>
+    <g class="hint">
+      <text x="185" y="101">GDN states + KV cache</text>
+      <text x="559" y="101">One pass, 16 slots</text>
+      <text x="933" y="101">Up to 15 proposals</text>
+    </g>
   </g>
-  <g id="example">
-    <text x="503" y="59" class="heading">One verification pass</text>
-    <text x="503" y="137" class="label" font-weight="600">Draft</text>
-    <text x="503" y="247" class="label" font-weight="600">Target</text>
-    <g fill="#f2f5f9" stroke="#d5dfea" stroke-width="2">
-      <rect x="665" y="88" width="104" height="80" rx="12"/><rect x="793" y="88" width="104" height="80" rx="12"/>
+  <g transform="translate(0 134)">
+  <path d="M560 24V516" class="track"/>
+  <g id="pointer">
+    <text x="26" y="53" class="heading">Find a repeated pair</text>
+    <text x="26" y="100" class="hint">Look up the last two token IDs.</text>
+    <rect x="26" y="198" width="117" height="72" rx="10" fill="#e0eeff"/>
+    <rect x="154" y="198" width="180" height="72" rx="10" fill="#f0eafb"/>
+    <rect x="412" y="198" width="118" height="72" rx="10" fill="#e0eeff" stroke="#2a78d6" stroke-width="2.5"/>
+    <path d="M470 187v-14q0-13-14-13H99q-14 0-14 13v12m-10-10 10 10 10-10" fill="none" stroke="#2a78d6" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="165" y="132" width="228" height="48" rx="6" fill="white"/>
+    <text x="279" y="168" text-anchor="middle" class="body blue" font-weight="600">Earlier match</text>
+    <g id="history" class="token" text-anchor="middle">
+      <text x="56" y="249" class="blue">A</text><text x="113" y="249" class="blue">B</text>
+      <text x="187" y="249" class="purple">C</text><text x="244" y="249" class="purple">D</text><text x="301" y="249" class="purple">F</text>
+      <text x="372" y="249" style="fill:#7e8a9a">X</text><text x="442" y="249" class="blue">A</text><text x="500" y="249" class="blue">B</text>
     </g>
-    <rect x="921" y="88" width="104" height="80" rx="12" fill="#fff5f0" stroke="#db7549" stroke-width="2.5"/>
-    <g fill="#e2efff" stroke="#a9cef7" stroke-width="2">
-      <rect x="665" y="198" width="104" height="80" rx="12"/><rect x="793" y="198" width="104" height="80" rx="12"/>
+    <path d="M158 276v11h172v-11" fill="none" stroke="#8361ad" stroke-width="3"/>
+    <text x="244" y="320" class="hint purple" text-anchor="middle">What followed</text>
+    <path d="M500 274v14" stroke="#2a78d6" stroke-width="2.5"/>
+    <text x="527" y="320" class="hint blue" text-anchor="end">Anchor</text>
+    <path d="M26 347h504" class="track"/>
+    <text x="26" y="391" class="body" font-weight="600">Pointer suggestions</text>
+    <g font-size="29" font-weight="700" text-anchor="middle">
+      <text x="95" y="452" class="blue">AB → C</text><text x="278" y="452" class="blue">BC → D</text><text x="460" y="452" class="blue">CD → F</text>
     </g>
-    <rect x="921" y="198" width="104" height="80" rx="12" fill="#f0e9fb" stroke="#bca6de" stroke-width="2"/>
+    <text x="26" y="507" class="hint">The learned head decides what to use.</text>
+  </g>
+  <g id="verification">
+    <text x="592" y="53" class="heading">Verify the block once</text>
+    <text x="592" y="100" class="hint">The first mismatch ends acceptance.</text>
+    <g font-size="30" font-weight="600"><text x="592" y="190">Draft</text><text x="592" y="284">Target</text><text x="592" y="428">Output</text></g>
+    <g fill="#f0f4f9" stroke="#cbd8e7" stroke-width="2"><rect x="746" y="142" width="95" height="72" rx="10"/><rect x="866" y="142" width="95" height="72" rx="10"/></g>
+    <rect x="986" y="142" width="95" height="72" rx="10" fill="#fff4ef" stroke="#ce5b2e" stroke-width="2.5"/>
+    <g fill="#e0eeff"><rect x="746" y="236" width="95" height="72" rx="10"/><rect x="866" y="236" width="95" height="72" rx="10"/></g>
+    <rect x="986" y="236" width="95" height="72" rx="10" fill="#f0eafb"/>
     <g class="token" text-anchor="middle">
-      <g id="proposals"><text x="717" y="144">C</text><text x="845" y="144">D</text><text x="973" y="144" style="fill:#a8431b">F</text></g>
-      <g id="predictions"><text x="717" y="254" class="blue">C</text><text x="845" y="254" class="blue">D</text><text x="973" y="254" class="purple">E</text></g>
+      <g id="proposals"><text x="794" y="192">C</text><text x="914" y="192">D</text><text x="1034" y="192" style="fill:#ae4216">F</text></g>
+      <g id="predictions"><text x="794" y="286" class="blue">C</text><text x="914" y="286" class="blue">D</text><text x="1034" y="286" class="purple">E</text></g>
     </g>
-    <path d="M1039 119l18 18m0-18-18 18" stroke="#c34e22" stroke-width="5" stroke-linecap="round"/>
-    <path d="M665 288v10h232v-10" stroke="#2a78d6" stroke-width="3" fill="none"/>
-    <path d="M921 288v10h104v-10" stroke="#6a4c93" stroke-width="3" fill="none"/>
-    <g class="small" text-anchor="middle"><text x="781" y="330" class="blue">Accepted</text><text x="973" y="330" class="purple">Bonus</text></g>
-    <path d="M503 354h579" stroke="#dce3eb" stroke-width="2"/>
-    <text x="503" y="423" class="label" font-weight="700">Output</text>
-    <g><rect x="665" y="373" width="104" height="80" rx="12" fill="#206ac4"/><rect x="793" y="373" width="104" height="80" rx="12" fill="#206ac4"/><rect x="921" y="373" width="104" height="80" rx="12" fill="#6a4c93"/></g>
-    <g id="committed" class="token" text-anchor="middle"><text x="717" y="429" style="fill:white">C</text><text x="845" y="429" style="fill:white">D</text><text x="973" y="429" style="fill:white">E</text></g>
-    <text x="845" y="490" text-anchor="middle" class="small muted">3 tokens committed</text>
+    <circle cx="1076" cy="146" r="15" fill="#b9441b"/><path d="M1070 140l12 12m0-12-12 12" stroke="white" stroke-width="3.4" stroke-linecap="round"/>
+    <g fill="none" stroke-width="3"><path d="M746 316v10h215v-10" stroke="#2a78d6"/><path d="M986 316v10h95v-10" stroke="#7251a6"/></g>
+    <text x="854" y="358" class="hint blue" text-anchor="middle">Accepted</text><text x="1034" y="358" class="hint purple" text-anchor="middle">Bonus</text>
+    <g fill="#1e65ba"><rect x="746" y="380" width="95" height="72" rx="10"/><rect x="866" y="380" width="95" height="72" rx="10"/></g>
+    <rect x="986" y="380" width="95" height="72" rx="10" fill="#6a4c93"/>
+    <g id="committed" class="token" text-anchor="middle"><text x="794" y="430" class="white">C</text><text x="914" y="430" class="white">D</text><text x="1034" y="430" class="white">E</text></g>
+    <text x="914" y="507" class="hint" text-anchor="middle">3 tokens committed</text>
+  </g>
   </g>
 </svg>

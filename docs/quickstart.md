@@ -1,5 +1,7 @@
 # Train a tiny LinearSpec draft on CPU
 
+If you just want to trace a [single decoding round](method.md#worked-example-where-acceptance-stops), run `python examples/one_round.py` with the core package. The training exercise below is independent: its target has random weights, so it will not produce the `C D E` illustration.
+
 Activate the [training environment](setup.md#training-and-capture), including
 Speculators and its matching `hs_connectors`. The core-only and serving
 environments do not include all the training dependencies. From the repository
@@ -52,8 +54,8 @@ This checks the training pipeline, not model quality or serving speed.
 | `draft/` | Trained `config.json` and `model.safetensors` |
 | `anchors.jsonl` | One offline evaluation record per held-out anchor |
 
-For real data, [prepare local inputs](data.md), then follow the
-[4B training example](training.md#example-4b-linearspec) with `MODEL` set to
-your local target, `RUN` to your workspace and `INPUT` to filtered training
-rows. Keep evaluation documents out of both fitting and training. DFlash and
-DSpark use different capture IDs and skip the projection fit.
+## Next steps
+
+- **Inspect a memory read.** Reuse `verifier/`, `draft/` and `eval-captures/` in the [zero-state ablation](ablations.md#table-4-paired-offline-measurements). Compare acceptance on the same anchors with and without the inherited recurrent states. Random weights cannot establish a quality gain.
+- **Generate text.** The tiny verifier has no tokenizer. Use a real local target and tokenizer, follow the [single-GPU example](single_gpu.md#run-with-your-own-data) and [check the saved draft against plain decoding](single_gpu.md#check-the-saved-draft-against-plain-decoding). Its draft is under `short/`, not the CPU example's `draft/`.
+- **Train the full recipe.** [Prepare local inputs](data.md) and follow the [three-phase walkthrough](training_walkthrough.md). Keep evaluation documents out of both projection fitting and training. DFlash and DSpark use different capture IDs and skip the fit.
