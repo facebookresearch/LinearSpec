@@ -20,7 +20,7 @@ Use the target that produced your [training checkpoint](training.md). The Linear
 ```bash
 export MODEL=/path/to/local/Qwen3.5-4B
 export RUN=/path/to/local/run
-export DRAFT="$RUN/long"                 # trained LinearSpec draft
+export DRAFT="$RUN/long"                 # use short/ for a smoke test, mm/ for images
 export TOKEN_RANK="$RUN/token-rank.safetensors"
 
 python -m linear_spec.runtime.prepare rank \
@@ -91,10 +91,12 @@ Start with a [workload builder](workloads.md) for local text, exact-length synth
 Use a local JSONL file containing one prompt per line. Each row takes a unique `id` and **one** of `text` (already rendered), `input_ids` (prompt only), or `conversations` in the [prompt preparation](data.md) format. Supply `--tokenizer "$MODEL"` for conversations; `--thinking` enables thinking in the template. A row's optional `max_new` can lower the command-line limit. Do not feed sequences with generated answers or loss masks to the benchmark.
 
 ```bash
-python -m linear_spec.eval.benchmark --prompts "$RUN/prompts.jsonl" \
-  --tokenizer "$MODEL" --port 30000 --warmup 1 --max-new 4096 \
-  --out "$RUN/linearspec.jsonl"
+python -m linear_spec.eval.benchmark --prompts "$RUN/eval-requests.jsonl" \
+  --port 30000 --warmup 1 --max-new 4096 \
+  --out "$RUN/linearspec-timing.jsonl"
 ```
+
+Here `eval-requests.jsonl` contains [rendered held-out requests](training_walkthrough.md#10-benchmark-held-out-requests). For `eval-prompts.jsonl` with `conversations`, change the path and add `--tokenizer "$MODEL"` to this single-server command. The paired client requires rendered requests. Never reuse the data wrapper's `prompts.jsonl`: those are training prompts.
 
 The client sends greedy streaming `/generate` requests only to `127.0.0.1`. Warmups repeat the first prompt and are excluded. `--out` is a new per-request metrics file; add `--save-generations` to include text and token ids for local comparison with plain decoding. The printed summary reports ratios of sums, not averages of request-level rates:
 
@@ -108,9 +110,11 @@ The client sends greedy streaming `/generate` requests only to `127.0.0.1`. Warm
 For concurrency, increase server `--max-running-requests` and client `--concurrency` together. The worker replays a batch-one graph per request; this is **not** the paper's batched concurrency implementation. For repeated, matched batch-one runs, compare equal sets of prompt ids and input lengths. Supply one file per run after each flag; the paired bootstrap resamples whole prompts across runs.
 
 ```bash
-python scripts/eval/compare.py --baseline "$RUN/dflash.jsonl" \
-  --candidate "$RUN/linearspec.jsonl" --draws 2000 --seed 0
+python scripts/eval/compare.py --baseline "$RUN/dflash-timing.jsonl" \
+  --candidate "$RUN/linearspec-timing.jsonl" --draws 2000 --seed 0
 ```
+
+Create `dflash-timing.jsonl` by repeating the same benchmark against the DFlash server with a fresh `--out` path. These timing-only files lack output token IDs; for parity, use the separate runs below.
 
 The paper used four GPU-swapped timing runs, BF16 weights/KV, FP32 recurrent state, FlashInfer, CUDA graphs, a disabled prefix cache and chunked prefill of 8,192 tokens. The short-text defaults are `--context-length 40960 --mem-fraction-static 0.75`. Long text used `135168` and `0.85` (`0.50` for both sides in long-text DSpark comparisons); multimodal used `141312` and `0.60`. Size the pools for your local hardware and keep them matched. A single run with a different prompt distribution or training set does not reproduce the paper's numbers.
 
@@ -120,7 +124,7 @@ For images, supply a nonempty `image_data` list in prompt order alongside `text`
 
 ### Check greedy parity
 
-Run the benchmark once per server with the **same** prompts, local target revision, tokenizer, template, token limit and decoding settings. Add `--save-generations` to each invocation and use separate `--out` paths. These files contain model responses; keep them outside the repository.
+Run the benchmark once per server with the **same** prompts, local target revision, tokenizer, template, token limit and decoding settings. Add `--save-generations` to both invocations. Use `--out "$RUN/plain.jsonl"` and `--out "$RUN/linearspec.jsonl"`, respectively, as in the [walkthrough](training_walkthrough.md#10-benchmark-held-out-requests). If you have both files already, run only the comparison. These files contain model responses; keep them outside the repository.
 
 ```bash
 python -m linear_spec.eval.parity --baseline "$RUN/plain.jsonl" \
@@ -137,7 +141,7 @@ In the **training environment**, create [labeled captures](data.md) on a disjoin
 
 ```bash
 python -m linear_spec.eval.evaluate --checkpoint "$DRAFT" --verifier "$MODEL" \
-  --data "$RUN/eval-captures" --anchors 64 --out "$RUN/anchors.jsonl"
+  --data "$RUN/eval-captures" --anchors 64 --out "$RUN/offline-anchors.jsonl"
 ```
 
 `--anchors` bounds the number of blocks per forward, not the number evaluated. The evaluator visits every supervised anchor before the last 16 tokens. At slot `j > 0`, it compares the draft with `target_ids[a+j-1]`. The first mismatch or masked slot ends acceptance. `anchors` summarizes all blocks; `greedy.all.al` pools the walk that advances each anchor by `1 + leading matches` (bonus included). This full-logit, teacher-forced estimate is not the served metric: it uses no persistent FP8 subset or DSpark candidate pruning, and ignores prefill and truncated tails. Use `--device cpu` only for tiny test models.

@@ -47,7 +47,7 @@ cat > "$RUN/questions.jsonl" <<'JSONL'
 {"id":"first","images":["red.png"],"prompt":"What color is the rectangle?"}
 {"id":"reversed","images":["blue.jpg","red.png"],"prompt":"Which image is wider than it is tall?"}
 JSONL
-python examples/multimodal.py --input "$RUN/questions.jsonl" --output "$RUN/prompts.jsonl"
+python examples/multimodal.py --input "$RUN/questions.jsonl" --output "$RUN/eval-requests.jsonl"
 ```
 
 The output contains `id`, `text` and `image_data`. The fixed Qwen3.5 prompt
@@ -158,13 +158,9 @@ using all three axes. The scalar offset applies to text after the last image;
 it cannot reconstruct positions inside an image. Token and cache indices stay
 physical. DFlash and DSpark use their 1-D draft positions by design.
 
-To train, collect a full training split this way, then use its directory as
-`--captures` in the [projection fit](lift.md) and [training recipe](training.md),
-skipping the text capture step. Match the layer IDs to the selected recipe.
-One short example is **not** enough for the rank-256 fit, which requires at
-least 257 usable training anchors. Use a separate capture directory for
-held-out evaluation. Capture alone does not train a draft or measure served
-performance.
+For the paper's phase order, [mix image captures with short training text](training_walkthrough.md#8-continue-on-images-and-text) and pass the **long-text draft** with `--init-draft`. Do **not** refit the projection. Use matching capture IDs and a fresh, flat directory: image and text capture commands both number their files from `hs_0.safetensors`. The linked example uses distinct names and counts expanded sequence tokens to approximate the [paper's image/text mixture](paper_training_recipe.md#images-and-text).
+
+The red and blue images above are format examples, not independent splits. Capture different held-out images into `image-eval-captures/` for evaluation with `mm/`. Capture alone does not train a draft or measure served performance.
 
 ### Offline check
 

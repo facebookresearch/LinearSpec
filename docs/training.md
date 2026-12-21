@@ -7,6 +7,8 @@ below from the repository root. Supply a local dense Qwen3.5 target with its
 tokenizer, `config.json` and safetensors. No checkpoint, dataset or fitted
 projection ships with this code.
 
+For one continuous set of commands from raw prompts through all three phases, use the [end-to-end walkthrough](training_walkthrough.md). The [paper recipe](paper_training_recipe.md) explains how the research setup differs from local training.
+
 Already have tokenized training and held-out JSONL files? The
 [single-GPU example](single_gpu.md) runs capture, fitting, short training and
 offline evaluation in one command with per-stage timing and memory reports.
@@ -78,7 +80,7 @@ created `$RUN/lift.pt` for this target and split.
 ```bash
 export MODEL=/path/to/local/Qwen3.5-4B
 export RUN=/path/to/local/run
-export INPUT="$RUN/regen.jsonl"
+export INPUT="$RUN/train-short.jsonl"
 export PYTHONPATH="$PWD/src"
 export HF_HUB_OFFLINE=1
 
@@ -97,6 +99,8 @@ For a smoke run, add `--max-steps 1` to the trainer and use a separate output
 directory. The [rank-256 fit](lift.md) still needs at least 257 usable training
 anchors. An explicit `--mask-token-id` overrides tokenizer resolution (useful
 for local synthetic fixtures without a tokenizer).
+
+If you used `scripts/data/prepare.sh`, `captures/` is ready and the wrapper's filtered file is named `regen.jsonl`. Set `RUN` to the wrapper directory and `INPUT="$RUN/regen.jsonl"` for any additional baseline captures. Do not run the short capture command twice.
 
 For DFlash or DSpark, **skip fitting** and omit `--lift-init`. The baselines
 can share captures with each other, but not with LinearSpec. For example:
@@ -125,15 +129,28 @@ mask ID. Actual image capture still needs the [vision processor](multimodal.md).
 
 ## Continue training
 
-To continue with local long-context captures of the **same** layers, pass the
-saved draft instead of `--arm` and `--lift-init`. This starts a fresh optimizer
-and LR schedule, not an exact mid-step resume:
+For the 4B LinearSpec example, use `train-long.jsonl` from the [two-phase filter](data.md#filter-complete-responses). If you already ran the short-only filter, use `--output "$RUN/short-check.jsonl"` for the new short output. Filter the original `train-raw.jsonl` (`raw.jsonl` for the wrapper), not the short split.
+
+Check that the long split contains long documents, not just replay. Capture the **same** layers with a higher sequence limit. Pass the saved draft instead of `--arm` and `--lift-init`. This starts a fresh optimizer and LR schedule, not a mid-step resume:
 
 ```bash
+python -m linear_spec.data.capture --model "$MODEL" \
+  --input "$RUN/train-long.jsonl" --output "$RUN/long-captures" \
+  --ids 27 28 29 30 31 --seq-length 40960 --device cuda
 python scripts/train/train.py --model "$MODEL" --captures "$RUN/long-captures" \
   --init-draft "$RUN/short" --device cuda --epochs 1 --lr 2.8e-4 \
   --output "$RUN/long"
 ```
+
+For the image phase after the 4B example, keep `MODEL` and `RUN` unchanged and set these Bash variables before jumping to [step 8 of the walkthrough](training_walkthrough.md#8-continue-on-images-and-text):
+
+```bash
+export DATA=/path/to/your/data
+DRAFT="$RUN/long"
+IDS=(27 28 29 30 31)
+```
+
+Mix image and short text training captures and continue for three epochs at `2.8e-4`. Evaluate the final `long/` draft on text and `mm/` on images.
 
 ## Input and output contracts
 

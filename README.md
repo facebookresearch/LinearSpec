@@ -8,7 +8,7 @@ Haiyu Wang, Sai Qian Zhang, Steven Li · [arXiv:2612.02985](https://arxiv.org/ab
 
 **Code and scripts only.** We reviewed the training data terms under our internal release guidelines. The resulting approval covers code and scripts, not the draft checkpoints trained for the paper. We also do not distribute target weights, fitted projections or datasets.
 
-[Try the CPU example](#quick-start) without downloading a model, or [train your own draft](docs/single_gpu.md) with a local Qwen3.5 target and your own data.
+[Try the CPU example](#quick-start) without downloading a model, [test a local model](docs/single_gpu.md) on tokenized data, or [train from raw prompts](docs/training_walkthrough.md) through the short, long and image phases.
 
 ## How it works
 
@@ -30,9 +30,9 @@ The [paper](https://arxiv.org/abs/2612.02985) compares against retrained DFlash 
 
 ## What you can reproduce
 
-This repository adapts the research implementation for standalone use. You can train a draft, inspect its proposals and compare it with plain decoding, DFlash and our DSpark reimplementation on your own inputs. Use [one GPU](docs/single_gpu.md) or [single-node DDP](docs/distributed.md) with local captures. The reference trainer does not reproduce the paper's packed batches or distributed data collection. The [workload builders](docs/workloads.md) and [paired measurements](docs/paired_runs.md) support new comparisons, not a rerun of the full benchmark suite.
+This repository adapts the research implementation for standalone use. You can train a draft, inspect its proposals and compare it with plain decoding, DFlash and our DSpark reimplementation on your own inputs. Use [one GPU](docs/single_gpu.md) or [single-node DDP](docs/distributed.md) with local captures. Neither training backend reproduces the paper's packed batches or distributed data collection. The [workload builders](docs/workloads.md) and [paired measurements](docs/paired_runs.md) support new comparisons, not a rerun of the full benchmark suite.
 
-The [paper reproduction guide](docs/reproduction.md) maps Tables 2–5 to the available scripts, explains which training phase to evaluate and distinguishes the original serving path from the portable alternatives.
+The [paper reproduction guide](docs/reproduction.md) maps Tables 2–5 to the available scripts. The [paper training recipe](docs/paper_training_recipe.md) separates the reported data mixture, sequence lengths and optimizer settings from the local examples.
 
 ## Quick start
 
@@ -69,6 +69,27 @@ python examples/train_local.py --model "$MODEL" --arm linearspec-2b \
 ```
 
 For the original LinearSpec training computation, use `--backend paper` on CUDA. It selects the 4B chunked loss or the 2B/9B fused Triton loss and compiles the training forward. `--backend reference` keeps the portable PyTorch implementation. The default, `auto`, chooses between them. See [training backends](docs/training.md#choose-a-training-backend) for supported shapes, memory settings and the difference from serving.
+
+## Training roadmap
+
+**Starting from raw prompts?** Follow the [end-to-end walkthrough](docs/training_walkthrough.md). The command above is a two-update smoke test, not the full schedule.
+
+1. **Prepare data.** Split by source, select prompts, generate responses and filter short and long training rows. Keep evaluation requests separate.
+2. **Train on short text.** Capture five target layer inputs, fit the rank-256 projection once, then train the draft for six epochs.
+3. **Continue on long text.** Capture longer rows separately and train for one epoch from `short/`. Use `long/` for **both** short- and long-text evaluation.
+4. **Optional image phase.** Mix image-conditioned captures with training text and continue from `long/` for three epochs. Use `mm/` for image evaluation.
+
+### Reproduction checklist
+
+| Target | LinearSpec capture IDs | CUDA paper loss |
+| --- | --- | --- |
+| Qwen3.5-2B | `19 20 21 22 23` | V3 |
+| Qwen3.5-4B | `27 28 29 30 31` | V2 |
+| Qwen3.5-9B | `27 28 29 30 31` | V3 |
+
+- **You supply:** a local target and tokenizer, disjoint training and held-out inputs, and a processor for images. Use your own data and models under terms that permit your use.
+- **You build:** captures, the fit, the draft checkpoints and, for SGLang, a token ranking from training captures only. [Baseline recipes](docs/training.md#choose-a-recipe-and-capture-the-right-layers) use different layers and no projection fit.
+- **You measure:** [offline acceptance](docs/inference.md#4-offline-al-on-held-out-captures) on held-out responses or [served speed and token agreement](docs/paired_runs.md) on prompt-only requests.
 
 ## Support and known limits
 

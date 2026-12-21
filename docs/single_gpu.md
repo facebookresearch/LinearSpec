@@ -7,6 +7,8 @@ the held-out split, then reloads the saved draft for offline evaluation. It
 uses the [training environment](setup.md#training-and-capture), not SGLang.
 It does not download weights, generate a dataset or start a server.
 
+For raw prompts, a long-text continuation or a mixed image/text phase, use the [full training walkthrough](training_walkthrough.md) instead. Its `train-short.jsonl` and `eval.jsonl` can also serve as `INPUT` and `EVAL` below. Use a **different** output directory: this example creates its own captures and fit.
+
 ## Run with your own data
 
 From the repository root, set `MODEL` to a local dense Qwen3.5 directory with

@@ -130,7 +130,7 @@ With a [local server](inference.md) running, use the generated file directly:
 
 ```bash
 python -m linear_spec.eval.benchmark --prompts "$RUN/retrieval.jsonl" \
-  --port 30000 --max-new 4096 --out "$RUN/plain.jsonl"
+  --port 30000 --max-new 4096 --out "$RUN/plain-timing.jsonl"
 ```
 
 Use `--multimodal` on the **server** for pages. No client `--tokenizer` or

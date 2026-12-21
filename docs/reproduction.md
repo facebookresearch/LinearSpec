@@ -2,6 +2,8 @@
 
 The [paper](https://arxiv.org/abs/2612.02985) reports experiments with trained drafts. This release lets you run the method and measure new results on your own data. It does not include the paper's LinearSpec, DFlash or DSpark checkpoints, the fitted entry projections, or the exact training and evaluation corpora. The CPU example uses a random target and is a functional check, not a model-quality baseline.
 
+For the exact settings and known differences, see the [paper training recipe](paper_training_recipe.md). For commands that work together on your own data, use the [three-phase walkthrough](training_walkthrough.md).
+
 ## From the paper to the code
 
 | Paper result | What you can run | What the release does not reproduce |
