@@ -18,16 +18,16 @@ vision = ["Pillow>=10.1", "torchvision==0.28.0"]
 # See docs/setup.md for the two compatible Speculators/connector pairs.
 train = [
     "torch==2.13.0",
-    "transformers==5.16.1",
+    "transformers==5.25.0",
     "pydantic>=2",
     "datasets==5.0.1",
     "flash-linear-attention==0.5.2",
     "triton==3.7.1",
 ]
-regenerate = ["vllm==0.30.0", "transformers==5.16.1"]
+regenerate = ["vllm==0.30.0", "transformers==5.25.0"]
 serve = [
     "sglang==0.5.21",
-    "transformers==5.12.1",
+    "transformers==5.25.0",
     "sglang-kernel==0.4.7",
     # SGLang 0.5.21 requires this pre-release, not the stable 1.6.0.
     "cuda-tile==1.6.0rc5",
