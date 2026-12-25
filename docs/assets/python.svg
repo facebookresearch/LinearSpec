@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="119" height="24" viewBox="0 0 119 24" role="img" aria-label="Python 3.12, tested version">
+  <title>Tested with Python 3.12</title>
+  <rect width="119" height="24" rx="5" fill="#26394e"/>
+  <path d="M65 0H114Q119 0 119 5V19Q119 24 114 24H65Z" fill="#1765b7"/>
+  <g fill="white" text-anchor="middle" font-size="13" font-family="Arial, 'Liberation Sans', sans-serif"><text x="32" y="16.5">Python</text><text x="92" y="16.5">3.12</text></g>
+</svg>

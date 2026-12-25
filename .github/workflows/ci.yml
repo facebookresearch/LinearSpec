@@ -1,0 +1,46 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+name: LinearSpec CPU checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Python 3.12 / CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install the package and CPU-only PyTorch
+        shell: bash
+        run: |
+          python3.12 -m venv .venv-core
+          source .venv-core/bin/activate
+          python -m pip install --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.13.0'
+          python -m pip install '.[test]'
+          python -m pip check
+      - name: Check installed imports and run offline tests
+        shell: bash
+        run: |
+          source .venv-core/bin/activate
+          python -I -c 'import linear_spec, linear_spec.eval.parity, linear_spec.runtime.torch_head'
+          bash scripts/check_cpu.sh core

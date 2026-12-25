@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="552" viewBox="0 0 1120 552" role="img" aria-labelledby="title desc">
+  <title id="title">Qwen3.5-4B: relative decode speed of LinearSpec</title>
+  <desc id="desc">Against DFlash and DSpark respectively, LinearSpec is 0.6% faster and 7.8% slower on short text, 17.1% and 8.6% faster on page images in MMLongBench's 128K setting, and 28.7% and 27.1% faster on 128K text including synthetic retrieval. Whiskers show 95% paired bootstrap intervals. Prefill is excluded.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, 'Liberation Sans', sans-serif; fill: #172438; }
+    .title { font-size: 35px; font-weight: 700; }
+    .label { font-size: 30px; font-weight: 600; }
+    .note { font-size: 27px; fill: #495d74; }
+    .axis { font-size: 26px; fill: #485b73; }
+    .number { font-size: 31px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .df { fill: #48596d; }
+    .ds { fill: #b14918; }
+    .interval { fill: none; stroke-width: 4; stroke-linecap: round; }
+  </style>
+  <rect width="1120" height="552" fill="#fff"/>
+  <text x="30" y="47" class="title">Where does LinearSpec help?</text>
+  <text x="1090" y="46" text-anchor="end" class="note">Decode speed · Qwen3.5-4B · batch 1</text>
+  <g font-size="27">
+    <circle cx="43" cy="90" r="10" fill="#555"/><text x="67" y="99">vs. DFlash</text>
+    <path d="M264 77l12 22h-24z" fill="#eb6834"/><text x="289" y="99">vs. DSpark</text>
+    <path d="M675 90h65m-65-8v16m65-16v16" stroke="#5d7190" stroke-width="3.5"/>
+    <text x="757" y="99" class="note">95% confidence interval</text>
+  </g>
+  <rect x="15" y="248" width="1090" height="119" rx="8" fill="#eff6ff"/>
+  <path d="M15 122h1090M15 488h1090" stroke="#d9e1eb" stroke-width="2"/>
+  <!-- Relative decode-speed gain in percent: x = 464 + 10 * value. -->
+  <path d="M364 134v342M564 134v342M664 134v342M764 134v342M864 134v342" stroke="#d5dfeb" stroke-width="2" stroke-dasharray="5 6"/>
+  <path d="M464 131V481" stroke="#68829f" stroke-width="3"/>
+  <g class="label"><text x="32" y="179">Short text</text><text x="32" y="300" style="fill:#155fba">Page images</text><text x="32" y="420">Long text</text></g>
+  <g><text x="32" y="215" class="note">150 prompts</text><text x="32" y="336" class="note">160 prompts</text><text x="32" y="456" class="note">128K · 70 prompts</text></g>
+  <!-- Repeat the legend shapes next to the values for grayscale and narrow displays. -->
+  <g fill="#555"><circle cx="941" cy="165" r="8"/><circle cx="941" cy="285" r="8"/><circle cx="941" cy="405" r="8"/></g>
+  <path d="M941 201l10 18h-20zM941 321l10 18h-20zM941 441l10 18h-20z" fill="#eb6834"/>
+  <!-- One row per estimate. Explicit end caps identify the bounds independently of color. -->
+  <g id="short-dflash">
+    <path d="M447 165H493M447 157v16M493 157v16" class="interval" stroke="#555"/>
+    <circle cx="470" cy="165" r="11" fill="#555" stroke="white" stroke-width="2"/>
+    <text x="1083" y="176" class="number df" text-anchor="end">+0.6%</text>
+  </g>
+  <g id="short-dspark">
+    <path d="M363 211H409M363 203v16M409 203v16" class="interval" stroke="#eb6834"/>
+    <path d="M386 198l13 24h-26z" fill="#eb6834" stroke="white" stroke-width="2"/>
+    <text x="1083" y="222" class="number ds" text-anchor="end">−7.8%</text>
+  </g>
+  <g id="pages-dflash">
+    <path d="M591 285H667M591 277v16M667 277v16" class="interval" stroke="#555"/>
+    <circle cx="635" cy="285" r="11" fill="#555" stroke="white" stroke-width="2"/>
+    <text x="1083" y="296" class="number df" text-anchor="end">+17.1%</text>
+  </g>
+  <g id="pages-dspark">
+    <path d="M510 331H579M510 323v16M579 323v16" class="interval" stroke="#eb6834"/>
+    <path d="M550 318l13 24h-26z" fill="#eb6834" stroke="white" stroke-width="2"/>
+    <text x="1083" y="342" class="number ds" text-anchor="end">+8.6%</text>
+  </g>
+  <g id="long-dflash">
+    <path d="M652 405H878M652 397v16M878 397v16" class="interval" stroke="#555"/>
+    <circle cx="751" cy="405" r="11" fill="#555" stroke="white" stroke-width="2"/>
+    <text x="1083" y="416" class="number df" text-anchor="end">+28.7%</text>
+  </g>
+  <g id="long-dspark">
+    <path d="M616 451H887M616 443v16M887 443v16" class="interval" stroke="#eb6834"/>
+    <path d="M735 438l13 24h-26z" fill="#eb6834" stroke="white" stroke-width="2"/>
+    <text x="1083" y="462" class="number ds" text-anchor="end">+27.1%</text>
+  </g>
+  <g text-anchor="middle"><text x="364" y="527" class="axis">−10%</text><text x="464" y="527" class="axis" font-weight="700">0%</text><text x="564" y="527" class="axis">+10%</text><text x="664" y="527" class="axis">+20%</text><text x="764" y="527" class="axis">+30%</text><text x="864" y="527" class="axis">+40%</text></g>
+  <text x="32" y="527" class="note">← Slower</text><text x="1085" y="527" text-anchor="end" class="note">Faster →</text>
+</svg>

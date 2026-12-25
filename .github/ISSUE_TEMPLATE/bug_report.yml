@@ -1,0 +1,57 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+name: Bug report
+description: Report a reproducible problem with LinearSpec.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. For security issues, use [Meta's disclosure program](https://bugbounty.meta.com/) instead of a public issue.
+        Use synthetic inputs and replace private paths with placeholders. Do not attach weights, captures, datasets, private prompts, or credentials.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does the problem occur?
+      options:
+        - Installation or CPU example
+        - Data preparation or capture
+        - Training or projection fitting
+        - PyTorch reference decoding
+        - SGLang serving or CUDA kernels
+        - Evaluation or benchmarks
+        - Documentation or other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal reproduction
+      description: Include the command, flags, and the smallest example that shows the problem. If relevant, name the model size and draft method.
+      placeholder: |
+        1. Install the core package with python -m pip install -e .
+        2. Run python examples/one_round.py
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior
+      description: For a token mismatch, include the first differing position and the comparison method. For an error, include only the relevant sanitized lines.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Fill in the applicable lines. Use CPU or N/A when GPU details do not apply.
+      placeholder: |
+        LinearSpec commit or version:
+        OS and Python:
+        PyTorch and Transformers:
+        CPU or GPU model and memory:
+        CUDA toolkit and driver:
+        SGLang, FlashInfer and cuda-tile (serving only):
+        Training or serving backend, batch size and context length:
+    validations:
+      required: true

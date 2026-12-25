@@ -1,0 +1,33 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv*/
+build/
+dist/
+.env
+.DS_Store
+
+# Local editor and assistant settings
+.claude/
+.vscode/
+.idea/
+
+# Local inputs, fitted parameters, captures and experiment results
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+*.parquet
+*.arrow
+*.jsonl
+*.npy
+*.npz
+*.log
+/outputs/
+/checkpoints/
+/captures/
+/runs/
+/wandb/

@@ -1,0 +1,34 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+
+name: Feature request
+description: Suggest a capability, workflow improvement, or documentation change.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. Use public or synthetic examples only. Do not include model files, private data, or credentials.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the use case and what the current implementation makes difficult. Include the target model, backend, or hardware if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: What should change? A short example command or API call is helpful.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: How would you verify the improvement?
+      description: Suggest a small test or comparison. For performance work, specify the baseline, context length, concurrency, and metric.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: What have you tried, and what trade-offs remain?

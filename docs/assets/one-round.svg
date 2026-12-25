@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="674" viewBox="0 0 1120 674" role="img" aria-labelledby="title desc">
+  <title id="title">One LinearSpec round: find a repeated pair and verify its continuation</title>
+  <desc id="desc">The target has already processed A B C D F X A and chosen the anchor B. The pointer looks up A B in the prefix and suggests C. Repeating the lookup gives D and F. In this example the target accepts C and D, replaces F with E and commits C D E.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, 'Liberation Sans', sans-serif; fill: #182b41; }
+    .heading { font-size: 35px; font-weight: 700; }
+    .body { font-size: 29px; }
+    .hint { font-size: 27px; fill: #415772; }
+    .token { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; font-size: 42px; font-weight: 700; }
+    .blue { fill: #145bb1; }
+    .purple { fill: #634295; }
+    .white { fill: white; }
+    .track { stroke: #cfdbeb; stroke-width: 2; }
+  </style>
+  <rect width="1120" height="674" fill="white"/>
+  <g id="round" text-anchor="middle">
+    <rect x="19" y="18" width="333" height="108" rx="12" fill="#faf5e9"/>
+    <rect x="392" y="18" width="334" height="108" rx="12" fill="#e7f2ff"/>
+    <rect x="766" y="18" width="335" height="108" rx="12" fill="#f2ecfa"/>
+    <path d="M357 72h28m-10-10 10 10-10 10M731 72h28m-10-10 10 10-10 10" fill="none" stroke="#59708a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <g font-size="31" font-weight="700">
+      <text x="185" y="62" style="fill:#705725">Target memory</text>
+      <text x="559" y="62" class="blue">4 inherited layers</text>
+      <text x="933" y="62" class="purple">Head + pointer</text>
+    </g>
+    <g class="hint">
+      <text x="185" y="101">GDN states + KV cache</text>
+      <text x="559" y="101">One pass, 16 slots</text>
+      <text x="933" y="101">Up to 15 proposals</text>
+    </g>
+  </g>
+  <g transform="translate(0 134)">
+  <path d="M560 24V516" class="track"/>
+  <g id="pointer">
+    <text x="26" y="53" class="heading">Find a repeated pair</text>
+    <text x="26" y="100" class="hint">Look up the last two token IDs.</text>
+    <rect x="26" y="198" width="117" height="72" rx="10" fill="#e0eeff"/>
+    <rect x="154" y="198" width="180" height="72" rx="10" fill="#f0eafb"/>
+    <rect x="412" y="198" width="118" height="72" rx="10" fill="#e0eeff" stroke="#2a78d6" stroke-width="2.5"/>
+    <path d="M470 187v-14q0-13-14-13H99q-14 0-14 13v12m-10-10 10 10 10-10" fill="none" stroke="#2a78d6" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="165" y="132" width="228" height="48" rx="6" fill="white"/>
+    <text x="279" y="168" text-anchor="middle" class="body blue" font-weight="600">Earlier match</text>
+    <g id="history" class="token" text-anchor="middle">
+      <text x="56" y="249" class="blue">A</text><text x="113" y="249" class="blue">B</text>
+      <text x="187" y="249" class="purple">C</text><text x="244" y="249" class="purple">D</text><text x="301" y="249" class="purple">F</text>
+      <text x="372" y="249" style="fill:#7e8a9a">X</text><text x="442" y="249" class="blue">A</text><text x="500" y="249" class="blue">B</text>
+    </g>
+    <path d="M158 276v11h172v-11" fill="none" stroke="#8361ad" stroke-width="3"/>
+    <text x="244" y="320" class="hint purple" text-anchor="middle">What followed</text>
+    <path d="M500 274v14" stroke="#2a78d6" stroke-width="2.5"/>
+    <text x="527" y="320" class="hint blue" text-anchor="end">Anchor</text>
+    <path d="M26 347h504" class="track"/>
+    <text x="26" y="391" class="body" font-weight="600">Pointer suggestions</text>
+    <g font-size="29" font-weight="700" text-anchor="middle">
+      <text x="95" y="452" class="blue">AB → C</text><text x="278" y="452" class="blue">BC → D</text><text x="460" y="452" class="blue">CD → F</text>
+    </g>
+    <text x="26" y="507" class="hint">The learned head decides what to use.</text>
+  </g>
+  <g id="verification">
+    <text x="592" y="53" class="heading">Verify the block once</text>
+    <text x="592" y="100" class="hint">The first mismatch ends acceptance.</text>
+    <g font-size="30" font-weight="600"><text x="592" y="190">Draft</text><text x="592" y="284">Target</text><text x="592" y="428">Output</text></g>
+    <g fill="#f0f4f9" stroke="#cbd8e7" stroke-width="2"><rect x="746" y="142" width="95" height="72" rx="10"/><rect x="866" y="142" width="95" height="72" rx="10"/></g>
+    <rect x="986" y="142" width="95" height="72" rx="10" fill="#fff4ef" stroke="#ce5b2e" stroke-width="2.5"/>
+    <g fill="#e0eeff"><rect x="746" y="236" width="95" height="72" rx="10"/><rect x="866" y="236" width="95" height="72" rx="10"/></g>
+    <rect x="986" y="236" width="95" height="72" rx="10" fill="#f0eafb"/>
+    <g class="token" text-anchor="middle">
+      <g id="proposals"><text x="794" y="192">C</text><text x="914" y="192">D</text><text x="1034" y="192" style="fill:#ae4216">F</text></g>
+      <g id="predictions"><text x="794" y="286" class="blue">C</text><text x="914" y="286" class="blue">D</text><text x="1034" y="286" class="purple">E</text></g>
+    </g>
+    <circle cx="1076" cy="146" r="15" fill="#b9441b"/><path d="M1070 140l12 12m0-12-12 12" stroke="white" stroke-width="3.4" stroke-linecap="round"/>
+    <g fill="none" stroke-width="3"><path d="M746 316v10h215v-10" stroke="#2a78d6"/><path d="M986 316v10h95v-10" stroke="#7251a6"/></g>
+    <text x="854" y="358" class="hint blue" text-anchor="middle">Accepted</text><text x="1034" y="358" class="hint purple" text-anchor="middle">Bonus</text>
+    <g fill="#1e65ba"><rect x="746" y="380" width="95" height="72" rx="10"/><rect x="866" y="380" width="95" height="72" rx="10"/></g>
+    <rect x="986" y="380" width="95" height="72" rx="10" fill="#6a4c93"/>
+    <g id="committed" class="token" text-anchor="middle"><text x="794" y="430" class="white">C</text><text x="914" y="430" class="white">D</text><text x="1034" y="430" class="white">E</text></g>
+    <text x="914" y="507" class="hint" text-anchor="middle">3 tokens committed</text>
+  </g>
+  </g>
+</svg>
